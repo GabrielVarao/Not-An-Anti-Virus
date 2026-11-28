@@ -62,6 +62,20 @@ fn san(s: &str) -> String {
     nav_core::terminal_safe(s).into_owned()
 }
 
+/// An I/O error's text without Rust's ` (os error N)` suffix.
+fn io_text(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.rfind(" (os error ") {
+        Some(i) if s.ends_with(')') => s[..i].to_string(),
+        _ => s,
+    }
+}
+
+/// True if `e` is a permissions failure, which a plain rerun repeats.
+fn denied(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied
+}
+
 /// Output styling: colour per stream, only on a terminal with `NO_COLOR` unset.
 struct Ui {
     out_tty: bool,
@@ -263,7 +277,7 @@ fn drop_to_user(env: &Env, exe: &Path) -> Result<(), Failure> {
     Err(Failure::new(
         format!(
             "could not switch to your user: {}",
-            std::io::Error::last_os_error()
+            io_text(&std::io::Error::last_os_error())
         ),
         "Your files were left in place. Finish without sudo:",
     )
@@ -342,7 +356,7 @@ fn load_receipt(env: &Env) -> ReceiptState {
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReceiptState::Missing,
-        Err(e) => return ReceiptState::Unreadable(e.to_string()),
+        Err(e) => return ReceiptState::Unreadable(io_text(&e)),
     };
     if !meta.file_type().is_file() {
         return ReceiptState::Unreadable("not a regular file".into());
@@ -364,7 +378,7 @@ fn load_receipt(env: &Env) -> ReceiptState {
             Ok(_) => ReceiptState::Unreadable("unsupported contents".into()),
             Err(e) => ReceiptState::Unreadable(e.to_string()),
         },
-        Err(e) => ReceiptState::Unreadable(e.to_string()),
+        Err(e) => ReceiptState::Unreadable(io_text(&e)),
     }
 }
 
@@ -449,21 +463,34 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 fn remove_binary(env: &Env, ui: &Ui, r: &Receipt, exe: &Path) -> Result<(), Failure> {
     let bin = Path::new(&r.binary_path);
     let shown = env.show(bin);
-    let fail = |why: String| {
-        Failure::new(
-            format!("could not remove {shown}: {}", san(&why)),
-            "The install receipt was kept, so you can finish with:",
-        )
-        .cmd(format!("{} uninstall", env.shell_arg(exe)))
+    let fail = |why: String, next: String| {
+        Failure::new(format!("could not remove {shown}: {}", san(&why)), next)
+            .cmd(format!("{} uninstall", env.shell_arg(exe)))
+    };
+    let io_fail = |e: std::io::Error| {
+        let next = if denied(&e) {
+            format!(
+                "Fix the permissions on {}, then run:",
+                env.show(bin.parent().unwrap_or(bin))
+            )
+        } else {
+            "Fix that, then run:".into()
+        };
+        fail(io_text(&e), next)
     };
     match fs::symlink_metadata(bin) {
         Ok(m) if m.file_type().is_file() => {}
-        Ok(_) => return Err(fail("not a regular file".into())),
+        Ok(_) => {
+            return Err(fail(
+                "not a regular file".into(),
+                "Check it, then run:".into(),
+            ))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             ui.note(&format!("{shown} was already gone"));
             return Ok(());
         }
-        Err(e) => return Err(fail(e.to_string())),
+        Err(e) => return Err(io_fail(e)),
     }
     if let Ok(now) = sha256_file(bin) {
         if now != r.binary_sha256 {
@@ -472,7 +499,7 @@ fn remove_binary(env: &Env, ui: &Ui, r: &Receipt, exe: &Path) -> Result<(), Fail
             ));
         }
     }
-    fs::remove_file(bin).map_err(|e| fail(e.to_string()))?;
+    fs::remove_file(bin).map_err(io_fail)?;
     ui.step(&format!("Removed {shown}"));
     Ok(())
 }
@@ -565,7 +592,7 @@ fn remove_path_block(env: &Env, ui: &Ui, r: &Receipt) -> Result<(), Failure> {
     let meta = match fs::symlink_metadata(rc) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(path_failure(&shown, &e.to_string())),
+        Err(e) => return Err(path_failure(&shown, &io_text(&e))),
     };
     if !meta.file_type().is_file() || !env.owned(&meta) {
         return Ok(());
@@ -584,9 +611,9 @@ fn remove_path_block(env: &Env, ui: &Ui, r: &Receipt) -> Result<(), Failure> {
         return Ok(());
     }
 
-    let data = fs::read(rc).map_err(|e| path_failure(&shown, &e.to_string()))?;
+    let data = fs::read(rc).map_err(|e| path_failure(&shown, &io_text(&e)))?;
     if let Some(new) = strip_block(&data, &|l| is_export(env, dir, l)) {
-        rewrite(rc, &new, &meta).map_err(|e| path_failure(&shown, &e.to_string()))?;
+        rewrite(rc, &new, &meta).map_err(|e| path_failure(&shown, &io_text(&e)))?;
         ui.step(&format!("Removed the PATH line from {shown}"));
     }
     Ok(())
@@ -595,37 +622,40 @@ fn remove_path_block(env: &Env, ui: &Ui, r: &Receipt) -> Result<(), Failure> {
 fn path_failure(shown: &str, why: &str) -> Failure {
     Failure::new(
         format!("could not update {shown}: {}", san(why)),
-        "navctl was removed; the install receipt was kept. Delete the NAV marker line and the line after it yourself.",
+        "navctl was removed and the install receipt kept. To finish, delete the NAV marker line and the line after it.",
     )
+}
+
+/// A failed removal of `p`, with the `tool` command that finishes it: under
+/// `sudo` when permissions were the cause.
+fn not_removed(env: &Env, p: &Path, tool: &str, e: &std::io::Error) -> Failure {
+    let sudo = if denied(e) { "sudo " } else { "" };
+    Failure::new(
+        format!("could not remove {}: {}", env.show(p), san(&io_text(e))),
+        "To finish, run:",
+    )
+    .cmd(format!("{sudo}{tool} {}", env.shell_arg(p)))
 }
 
 /// Removes the receipt, then its directory if that left it empty.
 fn remove_receipt(env: &Env, ui: &Ui) -> Result<(), Failure> {
     let path = env.receipt_path();
     let dir = path.parent().unwrap_or(&path).to_path_buf();
-    let shown = env.show(&path);
     match fs::symlink_metadata(&path) {
-        Ok(m) if m.file_type().is_file() => fs::remove_file(&path).map_err(|e| {
-            Failure::new(
-                format!("could not remove {shown}: {}", san(&e.to_string())),
-                "Remove it yourself:",
-            )
-            .cmd(format!("rm {}", env.shell_arg(&path)))
-        })?,
+        Ok(m) if m.file_type().is_file() => {
+            fs::remove_file(&path).map_err(|e| not_removed(env, &path, "rm", &e))?
+        }
         Ok(_) => {
             return Err(Failure::new(
-                format!("{shown} is not a regular file, so it was left alone"),
-                "Check it, then remove it yourself.",
+                format!(
+                    "{} is not a regular file, so it was left alone",
+                    env.show(&path)
+                ),
+                "Check it, then delete it.",
             ))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(Failure::new(
-                format!("could not remove {shown}: {}", san(&e.to_string())),
-                "Remove it yourself:",
-            )
-            .cmd(format!("rm {}", env.shell_arg(&path))))
-        }
+        Err(e) => return Err(not_removed(env, &path, "rm", &e)),
     }
     let empty = fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir())
         && fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none());
@@ -640,22 +670,15 @@ fn remove_receipt(env: &Env, ui: &Ui) -> Result<(), Failure> {
         )),
         Err(e) => {
             ui.step("Removed the install receipt");
-            return Err(Failure::new(
-                format!(
-                    "could not remove {}: {}",
-                    env.show(&dir),
-                    san(&e.to_string())
-                ),
-                "Remove it yourself:",
-            )
-            .cmd(format!("rmdir {}", env.shell_arg(&dir))));
+            return Err(not_removed(env, &dir, "rmdir", &e));
         }
     }
     Ok(())
 }
 
-/// The package manager's removal command for an unmanaged `navctl` at `exe`.
-fn package_hint(env: &Env, exe: &Path) -> (String, Option<String>) {
+/// The command that removes an unmanaged `navctl` at `exe`: its package
+/// manager's, else `rm`.
+fn package_hint(env: &Env, exe: &Path) -> String {
     let comps: Vec<_> = exe.components().collect();
     if let Some(i) = comps.iter().position(|c| c.as_os_str() == "Cellar") {
         if let Some(name) = comps.get(i + 1).and_then(|c| c.as_os_str().to_str()) {
@@ -664,10 +687,7 @@ fn package_hint(env: &Env, exe: &Path) -> (String, Option<String>) {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "-_.@+".contains(c))
             {
-                return (
-                    "Remove it with:".into(),
-                    Some(format!("brew uninstall {name}")),
-                );
+                return format!("brew uninstall {name}");
             }
         }
     }
@@ -683,18 +703,15 @@ fn package_hint(env: &Env, exe: &Path) -> (String, Option<String>) {
     .iter()
     .any(|d| exe.parent() == Some(d.as_path()));
     if in_cargo {
-        return (
-            "Remove it with:".into(),
-            Some("cargo uninstall navctl".into()),
-        );
+        return "cargo uninstall navctl".into();
     }
-    (format!("Remove {} yourself.", env.show(exe)), None)
+    format!("rm {}", env.shell_arg(exe))
 }
 
 fn execute(ui: &Ui) -> Result<(), Failure> {
     let exe_raw = std::env::current_exe().map_err(|e| {
         Failure::new(
-            format!("cannot locate navctl: {}", san(&e.to_string())),
+            format!("cannot locate navctl: {}", san(&io_text(&e))),
             "Nothing was removed. Rerun it by its full path.",
         )
     })?;
@@ -769,10 +786,10 @@ fn unmanaged(
         ReceiptState::Missing => {}
     }
     ui.out("navctl wasn't installed by the NAV installer, so it was left in place.");
-    match package_hint(env, exe) {
-        (text, Some(cmd)) => ui.out(&format!("{text} {}", ui.cmd(&cmd))),
-        (text, None) => ui.out(&text),
-    }
+    ui.out(&format!(
+        "Remove it with: {}",
+        ui.cmd(&package_hint(env, exe))
+    ));
     Ok(())
 }
 

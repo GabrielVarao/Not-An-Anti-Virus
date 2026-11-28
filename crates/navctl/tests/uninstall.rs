@@ -333,7 +333,7 @@ fn no_receipt() {
          \x20   Full Disk Access grant reset is best-effort; check System Settings.\n\
          \n\
          navctl wasn't installed by the NAV installer, so it was left in place.\n\
-         Remove ~/.local/bin/navctl yourself.\n"
+         Remove it with: rm ~/.local/bin/navctl\n"
     );
     assert!(!fx.service_left());
     assert!(fx.navctl().exists() && fx.zshrc_text().contains(MARKER));
@@ -348,7 +348,7 @@ fn no_receipt_no_service() {
     assert_eq!(
         out(&o),
         "navctl wasn't installed by the NAV installer, so it was left in place.\n\
-         Remove ~/.local/bin/navctl yourself.\n"
+         Remove it with: rm ~/.local/bin/navctl\n"
     );
     assert!(fx.navctl().exists());
 }
@@ -591,8 +591,8 @@ fn binary_failure() {
     assert_eq!(out(&o), format!("Uninstalling navctl {VERSION}\n"));
     assert_eq!(
         err(&o),
-        "error: could not remove ~/.local/bin/navctl: Permission denied (os error 13)\n\
-         The install receipt was kept, so you can finish with: ~/.local/bin/navctl uninstall\n"
+        "error: could not remove ~/.local/bin/navctl: Permission denied\n\
+         Fix the permissions on ~/.local/bin, then run: ~/.local/bin/navctl uninstall\n"
     );
     assert!(fx.untouched(), "nothing after the binary runs");
 
@@ -618,11 +618,11 @@ fn path_failure() {
         format!("Uninstalling navctl {VERSION}\n  - Removed ~/.local/bin/navctl\n")
     );
     assert!(
-        err(&o).starts_with("error: could not update ~/.zshrc: Permission denied (os error 13)\n"),
+        err(&o).starts_with("error: could not update ~/.zshrc: Permission denied\n"),
         "{}",
         err(&o)
     );
-    assert!(err(&o).contains("navctl was removed; the install receipt was kept."));
+    assert!(err(&o).contains("navctl was removed and the install receipt kept."));
     assert!(!fx.navctl().exists() && fx.receipt().exists());
     assert!(fx.zshrc_text().contains(MARKER));
 }
@@ -639,8 +639,8 @@ fn receipt_failure() {
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(
         err(&o),
-        "error: could not remove ~/.local/share/nav/install-receipt.json: Permission denied (os error 13)\n\
-         Remove it yourself: rm ~/.local/share/nav/install-receipt.json\n"
+        "error: could not remove ~/.local/share/nav/install-receipt.json: Permission denied\n\
+         To finish, run: sudo rm ~/.local/share/nav/install-receipt.json\n"
     );
     assert!(!fx.navctl().exists() && fx.receipt().exists());
     assert!(!fx.zshrc_text().contains(MARKER));
@@ -664,8 +664,8 @@ fn data_dir_failure() {
     );
     assert_eq!(
         err(&o),
-        "error: could not remove ~/.local/share/nav: Permission denied (os error 13)\n\
-         Remove it yourself: rmdir ~/.local/share/nav\n"
+        "error: could not remove ~/.local/share/nav: Permission denied\n\
+         To finish, run: sudo rmdir ~/.local/share/nav\n"
     );
     assert!(fx.data_dir().is_dir() && !fx.receipt().exists());
 }
