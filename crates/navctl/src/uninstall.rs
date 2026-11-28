@@ -6,7 +6,7 @@
 //! `NAV_TEST_SERVICE_ROOT` (a fake service layout and no launchd).
 
 use std::fs;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -15,159 +15,29 @@ use std::process::ExitCode;
 use nav_service::{
     on_disk, residue, uninstall, FakeSystemOps, Layout, RealSystemOps, SystemOps, LABEL,
 };
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::exit;
+use crate::lifecycle::{
+    brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, shell_word, Failure,
+    Receipt, ReceiptState, Ui, Who,
+};
 
 /// Contract with `install.sh` (§13): matched exactly.
 const PATH_MARKER: &str = "# Added by the NAV installer; navctl uninstall removes it";
-const RECEIPT_REL: &str = ".local/share/nav/install-receipt.json";
-const RECEIPT_MAX: u64 = 64 * 1024;
 
-#[derive(Deserialize)]
-struct Receipt {
-    schema: u32,
-    binary_path: String,
-    binary_sha256: String,
-    path_edit: Option<String>,
-}
-
-/// A failure: one `error:` line, optional detail lines, then the next step.
-struct Failure {
-    msg: String,
-    detail: Vec<String>,
-    next: String,
-    cmd: Option<String>,
-}
-
-impl Failure {
-    fn new(msg: impl Into<String>, next: impl Into<String>) -> Self {
-        Failure {
-            msg: msg.into(),
-            detail: Vec::new(),
-            next: next.into(),
-            cmd: None,
-        }
-    }
-
-    fn cmd(mut self, cmd: String) -> Self {
-        self.cmd = Some(cmd);
-        self
-    }
-}
-
-/// `s` with control characters replaced, for text from paths and I/O errors.
-fn san(s: &str) -> String {
-    nav_core::terminal_safe(s).into_owned()
-}
-
-/// An I/O error's text without Rust's ` (os error N)` suffix.
-fn io_text(e: &std::io::Error) -> String {
-    let s = e.to_string();
-    match s.rfind(" (os error ") {
-        Some(i) if s.ends_with(')') => s[..i].to_string(),
-        _ => s,
-    }
-}
-
-/// True if `e` is a permissions failure, which a plain rerun repeats.
-fn denied(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::PermissionDenied
-}
-
-/// Output styling: colour per stream, only on a terminal with `NO_COLOR` unset.
-struct Ui {
-    out_tty: bool,
-    out_color: bool,
-    err_color: bool,
-}
-
-impl Ui {
-    fn detect() -> Ui {
-        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        let out_tty = std::io::stdout().is_terminal();
-        Ui {
-            out_tty,
-            out_color: out_tty && !no_color,
-            err_color: std::io::stderr().is_terminal() && !no_color,
-        }
-    }
-
-    fn paint(on: bool, code: &str, s: &str) -> String {
-        if on {
-            format!("\x1b[{code}m{s}\x1b[0m")
-        } else {
-            s.to_string()
-        }
-    }
-
-    fn out(&self, line: &str) {
-        nav_core::raw_println!("{line}");
-    }
-
-    fn head(&self, s: &str) {
-        self.out(&Self::paint(self.out_color, "1", s));
-    }
-
-    fn step(&self, s: &str) {
-        let tick = if self.out_tty { "✓" } else { "-" };
-        self.out(&format!(
-            "  {} {s}",
-            Self::paint(self.out_color, "32", tick)
-        ));
-    }
-
-    fn note(&self, s: &str) {
-        let dot = if self.out_tty { "·" } else { "-" };
-        self.out(&format!("  {} {s}", Self::paint(self.out_color, "33", dot)));
-    }
-
-    fn detail(&self, s: &str) {
-        self.out(&format!("    {}", Self::paint(self.out_color, "2", s)));
-    }
-
-    /// A command to copy, highlighted for stdout.
-    fn cmd(&self, s: &str) -> String {
-        Self::paint(self.out_color, "36", &san(s))
-    }
-
-    fn error(&self, f: &Failure) {
-        let mut text = format!(
-            "{} {}\n",
-            Self::paint(self.err_color, "1;31", "error:"),
-            f.msg
-        );
-        for d in &f.detail {
-            text.push_str(&format!("  {d}\n"));
-        }
-        text.push_str(&f.next);
-        if let Some(c) = &f.cmd {
-            text.push(' ');
-            text.push_str(&Self::paint(self.err_color, "36", &san(c)));
-        }
-        text.push('\n');
-        nav_core::presentation::emit(true, &text);
-    }
-}
-
-fn is_root() -> bool {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("NAV_TEST_ROOT").is_some() {
-        return true;
-    }
-    crate::service::is_root()
-}
-
-/// Who is being uninstalled and where their files and the service live.
+/// Who is being uninstalled and where the service lives.
 struct Env {
-    root: bool,
-    uid: Option<u32>,
+    who: Who,
     gid: Option<u32>,
-    home: PathBuf,
-    home_canon: PathBuf,
     layout: Layout,
     fake_service: bool,
+}
+
+impl std::ops::Deref for Env {
+    type Target = Who;
+    fn deref(&self) -> &Who {
+        &self.who
+    }
 }
 
 impl Env {
@@ -177,43 +47,6 @@ impl Env {
         } else {
             Box::new(RealSystemOps)
         }
-    }
-
-    fn receipt_path(&self) -> PathBuf {
-        self.home.join(RECEIPT_REL)
-    }
-
-    /// `p` with the home directory shown as `~`, safe to print.
-    fn show(&self, p: &Path) -> String {
-        for h in [&self.home, &self.home_canon] {
-            if let Ok(rest) = p.strip_prefix(h) {
-                return san(&format!("~/{}", rest.display()));
-            }
-        }
-        san(&p.display().to_string())
-    }
-
-    /// `p` as a shell word: `~/…` or bare when plain, else single-quoted.
-    fn shell_arg(&self, p: &Path) -> String {
-        for h in [&self.home, &self.home_canon] {
-            if let Ok(rest) = p.strip_prefix(h) {
-                let t = format!("~/{}", rest.display());
-                if plain_word(&t) {
-                    return t;
-                }
-            }
-        }
-        shell_word(&p.display().to_string())
-    }
-
-    /// `p` is inside the user's home, with symlinks resolved.
-    fn within_home(&self, p: &Path) -> bool {
-        fs::canonicalize(p).is_ok_and(|c| c.starts_with(&self.home_canon))
-    }
-
-    /// Under root, `meta` must belong to the invoking user.
-    fn owned(&self, meta: &fs::Metadata) -> bool {
-        !self.root || Some(meta.uid()) == self.uid
     }
 }
 
@@ -320,66 +153,16 @@ fn resolve_env(exe: &Path) -> Result<Env, Failure> {
         None => (Layout::system(), false),
     };
     Ok(Env {
-        root,
-        uid,
+        who: Who {
+            root,
+            uid,
+            home,
+            home_canon,
+        },
         gid,
-        home,
-        home_canon,
         layout,
         fake_service,
     })
-}
-
-/// True if `s` needs no quoting as a shell word (a leading `~` expands).
-fn plain_word(s: &str) -> bool {
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+@:,=~".contains(c))
-}
-
-/// `s` as one shell word, single-quoted unless plain.
-fn shell_word(s: &str) -> String {
-    if plain_word(s) {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
-enum ReceiptState {
-    Missing,
-    Unreadable(String),
-    Found(Receipt),
-}
-
-fn load_receipt(env: &Env) -> ReceiptState {
-    let path = env.receipt_path();
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReceiptState::Missing,
-        Err(e) => return ReceiptState::Unreadable(io_text(&e)),
-    };
-    if !meta.file_type().is_file() {
-        return ReceiptState::Unreadable("not a regular file".into());
-    }
-    if meta.len() > RECEIPT_MAX {
-        return ReceiptState::Unreadable("too large".into());
-    }
-    if !env.owned(&meta) {
-        return ReceiptState::Unreadable("not owned by you".into());
-    }
-    if !env.within_home(path.parent().unwrap_or(&path)) {
-        return ReceiptState::Unreadable("outside your home directory".into());
-    }
-    match fs::read(&path) {
-        Ok(b) => match serde_json::from_slice::<Receipt>(&b) {
-            Ok(r) if r.schema == 1 && Path::new(&r.binary_path).is_absolute() => {
-                ReceiptState::Found(r)
-            }
-            Ok(_) => ReceiptState::Unreadable("unsupported contents".into()),
-            Err(e) => ReceiptState::Unreadable(e.to_string()),
-        },
-        Err(e) => ReceiptState::Unreadable(io_text(&e)),
-    }
 }
 
 /// True if any part of the service exists: files, strays or (as root) launchd state.
@@ -442,21 +225,6 @@ fn remove_service(env: &Env, ops: &dyn SystemOps, exe: &Path) -> Result<(), Fail
     .cmd(format!("sudo {} uninstall", env.shell_arg(exe)));
     f.detail = problems;
     Err(f)
-}
-
-fn sha256_file(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut f = fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Removes the installed binary; its failure keeps the receipt.
@@ -679,17 +447,8 @@ fn remove_receipt(env: &Env, ui: &Ui) -> Result<(), Failure> {
 /// The command that removes an unmanaged `navctl` at `exe`: its package
 /// manager's, else `rm`.
 fn package_hint(env: &Env, exe: &Path) -> String {
-    let comps: Vec<_> = exe.components().collect();
-    if let Some(i) = comps.iter().position(|c| c.as_os_str() == "Cellar") {
-        if let Some(name) = comps.get(i + 1).and_then(|c| c.as_os_str().to_str()) {
-            if !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_.@+".contains(c))
-            {
-                return format!("brew uninstall {name}");
-            }
-        }
+    if let Some(name) = brew_formula(exe) {
+        return format!("brew uninstall {name}");
     }
     let cargo_bin = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -835,45 +594,22 @@ mod tests {
     }
 
     #[test]
-    fn colour_on_tty() {
-        let ui = Ui {
-            out_tty: true,
-            out_color: true,
-            err_color: true,
-        };
-        assert_eq!(Ui::paint(ui.out_color, "1", "x"), "\x1b[1mx\x1b[0m");
-        assert_eq!(ui.cmd("sudo navctl"), "\x1b[36msudo navctl\x1b[0m");
-        let plain = Ui {
-            out_tty: false,
-            out_color: false,
-            err_color: false,
-        };
-        assert_eq!(plain.cmd("a b"), "a b");
-        assert_eq!(Ui::paint(false, "1", "x"), "x");
-    }
-
-    #[test]
     fn drop_noop_unprivileged() {
         // SAFETY: getuid/getgid take no arguments and never fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         let env = Env {
-            root: true,
-            uid: Some(uid),
+            who: Who {
+                root: true,
+                uid: Some(uid),
+                home: PathBuf::from("/h"),
+                home_canon: PathBuf::from("/h"),
+            },
             gid: Some(gid),
-            home: PathBuf::from("/h"),
-            home_canon: PathBuf::from("/h"),
             layout: Layout::under("/nonexistent"),
             fake_service: true,
         };
         if !crate::service::is_root() {
             assert!(drop_to_user(&env, Path::new("/x/navctl")).is_ok());
         }
-    }
-
-    #[test]
-    fn shell_words() {
-        assert_eq!(shell_word("/a/b-c.d"), "/a/b-c.d");
-        assert_eq!(shell_word("/a b"), "'/a b'");
-        assert_eq!(shell_word("/a'b"), "'/a'\\''b'");
     }
 }

@@ -7,6 +7,7 @@
 
 mod diskimage;
 mod exit;
+mod lifecycle;
 mod output;
 mod service;
 mod uninstall;
