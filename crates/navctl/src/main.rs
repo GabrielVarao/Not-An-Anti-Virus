@@ -11,6 +11,7 @@ mod lifecycle;
 mod output;
 mod service;
 mod uninstall;
+mod update;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -116,6 +117,15 @@ enum Command {
     Notify { action: Option<String> },
     /// Remove the navd service and a NAV-managed navctl (§8, §11.5). The service needs root.
     Uninstall,
+    /// Replace a NAV-managed navctl with the latest release. Never automatic (§8, §13).
+    Update {
+        /// Only report whether a newer release exists.
+        #[arg(long)]
+        check: bool,
+        /// With --check, print `current`, `latest` and `update_available` as JSON.
+        #[arg(long, requires = "check")]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -233,5 +243,6 @@ fn main() -> ExitCode {
         Command::Logs { .. } => not_yet_implemented("logs", "Phase 3"),
         Command::Notify { .. } => not_yet_implemented("notify", "Phase 0b/3"),
         Command::Uninstall => uninstall::run(),
+        Command::Update { check, json } => update::run(check, json),
     }
 }

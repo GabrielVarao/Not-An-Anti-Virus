@@ -17,6 +17,8 @@ pub(crate) const RECEIPT_MAX: u64 = 64 * 1024;
 #[derive(Deserialize)]
 pub(crate) struct Receipt {
     pub(crate) schema: u32,
+    #[serde(default)]
+    pub(crate) target: String,
     pub(crate) binary_path: String,
     pub(crate) binary_sha256: String,
     pub(crate) path_edit: Option<String>,
