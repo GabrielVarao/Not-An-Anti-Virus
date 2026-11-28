@@ -457,8 +457,6 @@ fn path_dir_shared() {
         format!(
             "Uninstalling navctl {VERSION}\n\
              \x20 - Removed ~/.local/bin/navctl\n\
-             \x20 - Kept the PATH line in ~/.zshrc: ~/.local/bin also holds other programs\n\
-             \x20   Remove it yourself when nothing else needs that directory.\n\
              \x20 - Removed the install receipt and ~/.local/share/nav\n\
              \n\
              Uninstalled navctl\n"
@@ -489,8 +487,6 @@ fn path_block_modified() {
         format!(
             "Uninstalling navctl {VERSION}\n\
              \x20 - Removed ~/.local/bin/navctl\n\
-             \x20 - Kept the PATH line in ~/.zshrc: it no longer matches what the installer wrote\n\
-             \x20   Delete the \"{MARKER}\" line and the line after it yourself.\n\
              \x20 - Removed the install receipt and ~/.local/share/nav\n\
              \n\
              Uninstalled navctl\n"
@@ -505,11 +501,7 @@ fn path_line_gone() {
     fs::write(fx.zshrc(), "alias a=b\n").unwrap();
     let o = fx.run();
     assert_eq!(o.status.code(), Some(0));
-    assert!(
-        out(&o).contains("- The PATH line was already gone from ~/.zshrc\n"),
-        "{}",
-        out(&o)
-    );
+    assert!(!out(&o).contains("PATH"), "{}", out(&o));
     assert_eq!(fx.zshrc_text(), "alias a=b\n");
 }
 
@@ -560,11 +552,7 @@ fn rc_outside_home() {
     fx.write_receipt(&sha256(&fx.navctl()), Some(&rc));
     let o = fx.run();
     assert_eq!(o.status.code(), Some(0));
-    assert!(
-        out(&o).contains("it isn't a startup file NAV edits"),
-        "{}",
-        out(&o)
-    );
+    assert!(!out(&o).contains("PATH"), "{}", out(&o));
     assert!(fs::read_to_string(&rc).unwrap().contains(MARKER));
 }
 
@@ -576,11 +564,7 @@ fn rc_symlink() {
     symlink(&real, fx.zshrc()).unwrap();
     let o = fx.run();
     assert_eq!(o.status.code(), Some(0));
-    assert!(
-        out(&o).contains("it isn't a plain file you own"),
-        "{}",
-        out(&o)
-    );
+    assert!(!out(&o).contains("PATH"), "{}", out(&o));
     assert!(fs::read_to_string(&real).unwrap().contains(MARKER));
     assert!(fs::symlink_metadata(fx.zshrc()).unwrap().is_symlink());
 }

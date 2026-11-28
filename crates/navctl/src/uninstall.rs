@@ -477,47 +477,23 @@ fn remove_binary(env: &Env, ui: &Ui, r: &Receipt, exe: &Path) -> Result<(), Fail
     Ok(())
 }
 
-/// What a startup file's NAV block looks like.
-enum Block {
-    /// Marker lines found; the rewritten contents and how many are left.
-    Found {
-        new: Vec<u8>,
-        left: usize,
-    },
-    Gone,
-    Changed,
-}
-
-/// Removes each marker line directly followed by a line `is_export` accepts.
-fn strip_block(data: &[u8], is_export: &dyn Fn(&[u8]) -> bool) -> Block {
+/// `data` without each marker line that is directly followed by a line
+/// `is_export` accepts, or `None` if there is no such pair.
+fn strip_block(data: &[u8], is_export: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     let lines: Vec<&[u8]> = data.split(|b| *b == b'\n').collect();
     let mut keep: Vec<&[u8]> = Vec::with_capacity(lines.len());
-    let (mut markers, mut removed) = (0, 0);
+    let mut removed = false;
     let mut i = 0;
     while i < lines.len() {
-        // A CRLF marker still counts as ours, but never matches exactly.
-        let bare = lines[i].strip_suffix(b"\r").unwrap_or(lines[i]);
-        if bare == PATH_MARKER.as_bytes() {
-            markers += 1;
-            if lines[i] == bare && lines.get(i + 1).is_some_and(|l| is_export(l)) {
-                removed += 1;
-                i += 2;
-                continue;
-            }
+        if lines[i] == PATH_MARKER.as_bytes() && lines.get(i + 1).is_some_and(|l| is_export(l)) {
+            removed = true;
+            i += 2;
+            continue;
         }
         keep.push(lines[i]);
         i += 1;
     }
-    if markers == 0 {
-        Block::Gone
-    } else if removed == 0 {
-        Block::Changed
-    } else {
-        Block::Found {
-            new: keep.join(&b'\n'),
-            left: markers - removed,
-        }
-    }
+    removed.then(|| keep.join(&b'\n'))
 }
 
 /// True if `line` is the export line install.sh writes for install directory
@@ -572,41 +548,26 @@ fn rewrite(path: &Path, data: &[u8], meta: &fs::Metadata) -> std::io::Result<()>
     result
 }
 
-/// Removes the installer's PATH block when it is safe to; otherwise keeps it
-/// and says why. A write error keeps the receipt.
+/// Removes the installer's PATH block when it is safe to, and otherwise keeps
+/// it without a word (§8). A write error keeps the receipt.
 fn remove_path_block(env: &Env, ui: &Ui, r: &Receipt) -> Result<(), Failure> {
     let Some(edit) = &r.path_edit else {
         return Ok(());
     };
     let rc = Path::new(edit);
     let shown = env.show(rc);
-    let keep = |why: &str, how: &str| {
-        ui.note(&format!("Kept the PATH line in {shown}: {why}"));
-        ui.detail(how);
-    };
-    let by_hand = format!("Delete the \"{PATH_MARKER}\" line and the line after it yourself.");
-
     let name = rc.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let parent = rc.parent().unwrap_or(rc);
     if !rc.is_absolute() || !matches!(name, ".zshrc" | ".bash_profile") || !env.within_home(parent)
     {
-        keep("it isn't a startup file NAV edits", &by_hand);
         return Ok(());
     }
     let meta = match fs::symlink_metadata(rc) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            ui.note(&format!(
-                "{shown} no longer exists, so no PATH line to remove"
-            ));
-            return Ok(());
-        }
-        Err(e) => {
-            return Err(path_failure(&shown, &e.to_string()));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(path_failure(&shown, &e.to_string())),
     };
     if !meta.file_type().is_file() || !env.owned(&meta) {
-        keep("it isn't a plain file you own", &by_hand);
         return Ok(());
     }
 
@@ -620,26 +581,13 @@ fn remove_path_block(env: &Env, ui: &Ui, r: &Receipt) -> Result<(), Failure> {
         Err(_) => true,
     };
     if others {
-        keep(
-            &format!("{} also holds other programs", env.show(dir)),
-            "Remove it yourself when nothing else needs that directory.",
-        );
         return Ok(());
     }
 
     let data = fs::read(rc).map_err(|e| path_failure(&shown, &e.to_string()))?;
-    match strip_block(&data, &|l| is_export(env, dir, l)) {
-        Block::Gone => ui.note(&format!("The PATH line was already gone from {shown}")),
-        Block::Changed => keep("it no longer matches what the installer wrote", &by_hand),
-        Block::Found { new, left } => {
-            rewrite(rc, &new, &meta).map_err(|e| path_failure(&shown, &e.to_string()))?;
-            ui.step(&format!("Removed the PATH line from {shown}"));
-            if left > 0 {
-                ui.note(&format!(
-                    "{left} other NAV marker line(s) in {shown} don't match and were kept"
-                ));
-            }
-        }
+    if let Some(new) = strip_block(&data, &|l| is_export(env, dir, l)) {
+        rewrite(rc, &new, &meta).map_err(|e| path_failure(&shown, &e.to_string()))?;
+        ui.step(&format!("Removed the PATH line from {shown}"));
     }
     Ok(())
 }
@@ -845,41 +793,28 @@ mod tests {
 
     const EXP: &str = "export PATH=\"$HOME/.local/bin:$PATH\"";
 
-    fn block(text: &str) -> Block {
+    fn block(text: &str) -> Option<Vec<u8>> {
         strip_block(text.as_bytes(), &|l| l == EXP.as_bytes())
     }
 
     #[test]
     fn strips_exact_pair() {
         let text = format!("a\n{PATH_MARKER}\n{EXP}\nb\n");
-        match block(&text) {
-            Block::Found { new, left } => {
-                assert_eq!(new, b"a\nb\n");
-                assert_eq!(left, 0);
-            }
-            _ => panic!("expected a block"),
-        }
+        assert_eq!(block(&text).unwrap(), b"a\nb\n");
     }
 
     #[test]
     fn keeps_edited_pair() {
-        let text = format!("{PATH_MARKER}\n{EXP} # mine\n");
-        assert!(matches!(block(&text), Block::Changed));
-        let crlf = format!("{PATH_MARKER}\r\n{EXP}\r\n");
-        assert!(matches!(block(&crlf), Block::Changed));
-        assert!(matches!(block("alias a=b\n"), Block::Gone));
+        assert!(block(&format!("{PATH_MARKER}\n{EXP} # mine\n")).is_none());
+        assert!(block(&format!("{PATH_MARKER}\r\n{EXP}\r\n")).is_none());
+        assert!(block("alias a=b\n").is_none());
     }
 
     #[test]
-    fn counts_unmatched_marker() {
+    fn keeps_unmatched_marker() {
         let text = format!("{PATH_MARKER}\nx\n{PATH_MARKER}\n{EXP}\n");
-        match block(&text) {
-            Block::Found { new, left } => {
-                assert_eq!(left, 1);
-                assert_eq!(new, format!("{PATH_MARKER}\nx\n").into_bytes());
-            }
-            _ => panic!("expected a block"),
-        }
+        let expected = format!("{PATH_MARKER}\nx\n").into_bytes();
+        assert_eq!(block(&text).unwrap(), expected);
     }
 
     #[test]
