@@ -10,6 +10,7 @@ mod exit;
 mod lifecycle;
 mod output;
 mod service;
+mod ui;
 mod uninstall;
 mod update;
 
