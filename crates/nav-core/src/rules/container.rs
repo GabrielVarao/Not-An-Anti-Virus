@@ -12,6 +12,16 @@ use crate::{xar, zip};
 /// Id of the signal [`UninspectedContainerRule`] emits.
 pub const UNINSPECTED_CONTAINER_ID: &str = "uninspected-container";
 
+/// Start of a disk-image `uninspected-container` description; shared by the
+/// rule and [`is_disk_image_signal`].
+const DISK_IMAGE_PREFIX: &str = "disk image (";
+
+/// True for the `uninspected-container` signal of a disk image that was not
+/// mounted, as opposed to a zip or an image nested inside another container.
+pub fn is_disk_image_signal(signal: &MatchedSignal) -> bool {
+    signal.id == UNINSPECTED_CONTAINER_ID && signal.description.starts_with(DISK_IMAGE_PREFIX)
+}
+
 /// Where a disk-image magic sits.
 #[derive(Clone, Copy)]
 enum Anchor {
@@ -103,7 +113,7 @@ pub fn disk_image_format_of_file(file: &std::fs::File) -> io::Result<Option<&'st
 pub(super) fn unread_container_reasons(ctx: &ScanContext) -> Vec<String> {
     let mut reasons = Vec::new();
     if let Some(Some(format)) = disk_image_format(ctx) {
-        reasons.push(format!("disk image ({format}) not inspected"));
+        reasons.push(format!("{DISK_IMAGE_PREFIX}{format}) not inspected"));
     }
     if ctx.content.as_deref().is_some_and(xar::has_xar_magic) {
         reasons.push("installer package not inspected".to_string());
@@ -178,7 +188,7 @@ impl Rule for UninspectedContainerRule {
             Some(Some(format)) => Ok(Some(self.signal(
                 ctx,
                 format!(
-                    "disk image ({format}) not inspected — mount it read-only and scan the volume"
+                    "{DISK_IMAGE_PREFIX}{format}) not inspected — mount it read-only and scan the volume"
                 ),
             ))),
             Some(None) => match is_zip(ctx) {
@@ -210,6 +220,18 @@ mod tests {
     use crate::model::{Recommendation, ScanCompleteness};
     use crate::scan::scan_context;
     use crate::test_support::{sparse_temp_file, write_at};
+
+    /// Only the unmounted-image signal qualifies, not a zip's.
+    #[test]
+    fn disk_image_signal_is_recognised() {
+        let mut buf = vec![0u8; 4096];
+        buf[4096 - 512..4096 - 508].copy_from_slice(b"koly");
+        let r = scan_context(&embedded(buf), &[Box::new(UninspectedContainerRule)]);
+        assert!(is_disk_image_signal(&r.signals[0]), "{:?}", r.signals);
+        let mut zip = r.signals[0].clone();
+        zip.description = "ZIP-format file not fully inspected (a: b)".into();
+        assert!(!is_disk_image_signal(&zip));
+    }
 
     fn embedded(buf: Vec<u8>) -> ScanContext {
         ScanContext::from_embedded_bytes("x.dmg", buf, false)

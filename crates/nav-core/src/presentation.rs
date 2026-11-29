@@ -7,7 +7,9 @@ use serde::Serialize;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::model::{Recommendation, ScanCompleteness, ScanResult};
+use crate::context::MAX_CONTENT_BYTES;
+use crate::model::{CoverageGap, MatchedSignal, Recommendation, ScanCompleteness, ScanResult};
+use crate::rules::UNINSPECTED_CONTAINER_ID;
 use crate::target::TargetScan;
 
 /// Version of the scan `--json` output shape (§8). Bump on any breaking
@@ -62,6 +64,138 @@ pub fn not_walked_notes(scan: &TargetScan, all_links: bool) -> Vec<String> {
         notes.push(format!(
             "{inside} {other}symlink(s) or special file(s) under {root} not followed"
         ));
+    }
+    notes
+}
+
+/// A signal's one-line reason and, for a container that was not inspected,
+/// the next step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason {
+    pub what: String,
+    pub next: Option<String>,
+}
+
+/// `description` as its `; `-separated clauses, each with its
+/// `matched N indicator(s): ` lead-in dropped (a container prefix such as
+/// `install script ./preinstall: ` stays). Never empty.
+pub fn reason_clauses(description: &str) -> Vec<String> {
+    let mut clauses: Vec<String> = split_clauses(description)
+        .into_iter()
+        .map(|c| strip_matched(&c))
+        .filter(|c| !c.is_empty())
+        .collect();
+    if clauses.is_empty() {
+        clauses.push(description.to_string());
+    }
+    clauses
+}
+
+/// `s` split on `; ` outside parentheses, which keep their own `; `.
+fn split_clauses(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 && chars.peek() == Some(&' ') => {
+                chars.next();
+                out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    out.push(cur);
+    out
+}
+
+/// `clause` without a `matched N indicator(s): ` span.
+fn strip_matched(clause: &str) -> String {
+    const LEAD: &str = "matched ";
+    const TAIL: &str = " indicator(s): ";
+    let Some(start) = clause.find(LEAD) else {
+        return clause.to_string();
+    };
+    let digits = &clause[start + LEAD.len()..];
+    let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+    match digits[n..].strip_prefix(TAIL) {
+        Some(rest) if n > 0 => format!("{}{rest}", &clause[..start]),
+        _ => clause.to_string(),
+    }
+}
+
+/// The short form of `signal`: its first clause ([`reason_clauses`]). An
+/// `uninspected-container` description `<what> — <next step>` splits into
+/// `what` and a capitalised, full-stopped `next`.
+pub fn short_reason(signal: &MatchedSignal) -> Reason {
+    let first = reason_clauses(&signal.description).swap_remove(0);
+    if signal.id == UNINSPECTED_CONTAINER_ID {
+        if let Some((what, next)) = first.split_once(" — ") {
+            return Reason {
+                what: what.to_string(),
+                next: Some(sentence(next)),
+            };
+        }
+    }
+    Reason {
+        what: first,
+        next: None,
+    }
+}
+
+fn sentence(s: &str) -> String {
+    let mut chars = s.chars();
+    let head: String = chars
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    format!("{head}{}.", chars.as_str().trim_end_matches('.'))
+}
+
+/// Plain-words lines for the coverage gaps of `result` that no signal
+/// already explains: a zero-weight signal whose rule has a gap
+/// (`uninspected-container`) is the explanation, so the gap is not
+/// repeated. Rule gaps of one kind merge into one line.
+pub fn gap_notes(result: &ScanResult) -> Vec<String> {
+    let explained = |rule: &str| result.signals.iter().any(|s| s.weight == 0 && s.id == rule);
+    let mut notes = Vec::new();
+    let mut not_run = Vec::new();
+    let mut unfinished = Vec::new();
+    for gap in &result.coverage_gaps {
+        match gap {
+            CoverageGap::Unreadable => notes.push("couldn't be read".to_string()),
+            CoverageGap::Truncated => notes.push(format!(
+                "only the first {} MiB was read",
+                MAX_CONTENT_BYTES / (1024 * 1024)
+            )),
+            CoverageGap::RuleNotApplicable { rule } if !explained(rule) => {
+                not_run.push(rule.as_str())
+            }
+            CoverageGap::RuleIncomplete { rule } if !explained(rule) => {
+                unfinished.push(rule.as_str())
+            }
+            CoverageGap::RuleNotApplicable { .. } | CoverageGap::RuleIncomplete { .. } => {}
+            CoverageGap::NotMounted { reason } => {
+                notes.push(format!("disk image not mounted: {reason}"))
+            }
+            CoverageGap::ByteBudget => notes.push(
+                "the target byte budget ran out before this file was fully scanned \
+                 (raise --max-total-bytes)"
+                    .to_string(),
+            ),
+        }
+    }
+    if !not_run.is_empty() {
+        notes.push(format!("check couldn't run: {}", not_run.join(", ")));
+    }
+    if !unfinished.is_empty() {
+        notes.push(format!("check didn't finish: {}", unfinished.join(", ")));
     }
     notes
 }
@@ -495,6 +629,191 @@ mod tests {
         assert_eq!(
             with_schema_version(&sample_result()).unwrap()["path"],
             "/tmp/sample"
+        );
+    }
+
+    fn signal(id: &str, weight: i32, description: &str) -> MatchedSignal {
+        MatchedSignal {
+            id: id.to_string(),
+            weight,
+            description: description.to_string(),
+            category: crate::model::SignalCategory::StaticSuspicion,
+        }
+    }
+
+    fn what(id: &str, description: &str) -> String {
+        short_reason(&signal(id, 10, description)).what
+    }
+
+    /// Real description shapes from the rules, shortened to their first clause.
+    #[test]
+    fn short_reason_real_shapes() {
+        let cases = [
+            (
+                "suspicious-strings",
+                "matched 3 indicator(s): download piped to a shell; references curl invocation; curl/download-pipe-to-shell pattern",
+                "download piped to a shell",
+            ),
+            (
+                "suspicious-strings",
+                "matched 1 indicator(s): download piped to a shell, in a comment",
+                "download piped to a shell, in a comment",
+            ),
+            (
+                "installer-script-suspicious",
+                "install script ./preinstall: matched 2 indicator(s): download piped to a shell; references curl invocation",
+                "install script ./preinstall: download piped to a shell",
+            ),
+            (
+                "installer-script-suspicious",
+                "install script ./postinstall (later gzip member, not run by Installer): matched 2 indicator(s): a; b",
+                "install script ./postinstall (later gzip member, not run by Installer): a",
+            ),
+            (
+                "installer-script-suspicious",
+                "distribution script: system.run launches an interpreter (bash); distribution script: matched 2 indicator(s): x; y",
+                "distribution script: system.run launches an interpreter (bash)",
+            ),
+            (
+                "zip-member-suspicious",
+                "payload.zip!setup.sh: matched 5 indicator(s): download piped to a shell; references osascript",
+                "payload.zip!setup.sh: download piped to a shell",
+            ),
+            (
+                "macho-loader-anomaly",
+                "loads from a writable/transient location: /tmp/evil-rpath; requests suspicious entitlement(s): x",
+                "loads from a writable/transient location: /tmp/evil-rpath",
+            ),
+            (
+                "adhoc-signed-binary",
+                "binary carries a hand-applied ad-hoc signature (no identity)",
+                "binary carries a hand-applied ad-hoc signature (no identity)",
+            ),
+            (
+                "high-entropy-content",
+                "base64-encoded high-entropy payload in a script/text file (entropy: 7.9 bits/byte over 2223 decoded bytes) — possible packed/encrypted stage",
+                "base64-encoded high-entropy payload in a script/text file (entropy: 7.9 bits/byte over 2223 decoded bytes) — possible packed/encrypted stage",
+            ),
+        ];
+        for (id, description, want) in cases {
+            assert_eq!(what(id, description), want, "{description}");
+            assert_eq!(short_reason(&signal(id, 10, description)).next, None);
+        }
+    }
+
+    #[test]
+    fn parentheses_keep_their_semicolons() {
+        let d = "high-entropy payload in segment __PACK (window entropy: 8.00 bits/byte over 64 KiB; segment 81920 bytes)";
+        assert_eq!(what("high-entropy-content", d), d);
+        assert_eq!(
+            reason_clauses("a (b; c); d"),
+            vec!["a (b; c)".to_string(), "d".to_string()]
+        );
+    }
+
+    #[test]
+    fn matched_lead_in_needs_a_count() {
+        assert_eq!(what("x", "matched files: a; b"), "matched files: a");
+        assert_eq!(
+            what("x", "matched 3 indicator(s):"),
+            "matched 3 indicator(s):"
+        );
+    }
+
+    #[test]
+    fn clauses_keep_every_indicator() {
+        assert_eq!(
+            reason_clauses("matched 2 indicator(s): a; b"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(reason_clauses(""), vec![String::new()]);
+    }
+
+    #[test]
+    fn container_reason_splits_the_next_step() {
+        let id = UNINSPECTED_CONTAINER_ID;
+        let r = short_reason(&signal(
+            id,
+            0,
+            "ZIP-format file not fully inspected (setup.sh: encrypted member not inspected) — extract it and scan the files",
+        ));
+        assert_eq!(
+            r.what,
+            "ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)"
+        );
+        assert_eq!(r.next.as_deref(), Some("Extract it and scan the files."));
+        let r = short_reason(&signal(
+            id,
+            0,
+            "disk image (UDIF) not inspected — mount it read-only and scan the volume",
+        ));
+        assert_eq!(r.what, "disk image (UDIF) not inspected");
+        assert_eq!(
+            r.next.as_deref(),
+            Some("Mount it read-only and scan the volume.")
+        );
+        let r = short_reason(&signal(
+            id,
+            0,
+            "ZIP-format file (archive or document) over the read limit, not inspected — extract it and scan the files",
+        ));
+        assert_eq!(
+            r.what,
+            "ZIP-format file (archive or document) over the read limit, not inspected"
+        );
+    }
+
+    #[test]
+    fn gap_notes_use_plain_words() {
+        let gaps = vec![
+            CoverageGap::Unreadable,
+            CoverageGap::Truncated,
+            CoverageGap::RuleNotApplicable { rule: "a".into() },
+            CoverageGap::RuleNotApplicable { rule: "b".into() },
+            CoverageGap::RuleIncomplete { rule: "c".into() },
+            CoverageGap::NotMounted {
+                reason: "--no-mount".into(),
+            },
+            CoverageGap::ByteBudget,
+        ];
+        let r = ScanResult {
+            coverage_gaps: gaps,
+            ..sample_result()
+        };
+        assert_eq!(
+            gap_notes(&r),
+            vec![
+                "couldn't be read".to_string(),
+                "only the first 8 MiB was read".to_string(),
+                "disk image not mounted: --no-mount".to_string(),
+                "the target byte budget ran out before this file was fully scanned (raise --max-total-bytes)".to_string(),
+                "check couldn't run: a, b".to_string(),
+                "check didn't finish: c".to_string(),
+            ]
+        );
+    }
+
+    /// The zero-weight container signal is the one explanation of its gap.
+    #[test]
+    fn a_gap_with_its_own_signal_prints_once() {
+        let r = ScanResult {
+            coverage_gaps: vec![CoverageGap::RuleIncomplete {
+                rule: UNINSPECTED_CONTAINER_ID.into(),
+            }],
+            signals: vec![signal(UNINSPECTED_CONTAINER_ID, 0, "x")],
+            ..sample_result()
+        };
+        assert!(gap_notes(&r).is_empty());
+        let scoring = ScanResult {
+            coverage_gaps: vec![CoverageGap::RuleIncomplete {
+                rule: "installer-script-suspicious".into(),
+            }],
+            signals: vec![signal("installer-script-suspicious", 17, "x")],
+            ..sample_result()
+        };
+        assert_eq!(
+            gap_notes(&scoring),
+            vec!["check didn't finish: installer-script-suspicious".to_string()]
         );
     }
 }
