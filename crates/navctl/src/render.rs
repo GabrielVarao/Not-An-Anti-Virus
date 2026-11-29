@@ -619,7 +619,22 @@ fn folder_rows(view: &View, tier: Tier, rs: &[&ScanResult], w: usize) -> Vec<Str
                 out.push(format!("{}{line}", if i == 0 { &first } else { &rest }));
             }
             if lines.is_empty() {
-                out.push(format!("{first}not fully checked"));
+                // The only gap belongs to a rule that scored: say so on its
+                // finding, as the other views do.
+                let top = view.weighted(r).first().copied();
+                let line = match top {
+                    Some(s) => format!(
+                        "{}  {:>sw$}{}",
+                        pad(
+                            &style.clip(&style.prose(&short_reason(s).what), REASON_CAP),
+                            rw
+                        ),
+                        r.score,
+                        view.unfinished_tag(r, &s.id)
+                    ),
+                    None => "not fully checked".to_string(),
+                };
+                out.push(format!("{first}{line}"));
             }
         } else {
             let tag = if r.completeness != ScanCompleteness::Complete {
@@ -1541,6 +1556,24 @@ Not fully checked - 2 files
          Extract it and scan the files.
   y.zip  ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)
          Extract it and scan the files.";
+        assert_eq!(out, want);
+    }
+
+    /// A folder row whose only gap is a scoring rule's keeps that finding.
+    #[test]
+    fn unchecked_row_reason() {
+        let mut r = res("/d/x.pkg", 8, vec![pipe_sig(8)]);
+        r.completeness = ScanCompleteness::Partial;
+        r.coverage_gaps = vec![CoverageGap::RuleIncomplete {
+            rule: "suspicious-strings".into(),
+        }];
+        let scan = target("/d", TargetKind::Directory, vec![r]);
+        let out = scan_folder(&plain(&scan), false);
+        let want = "\
+Scanned 1 file in /d
+
+Not fully checked - 1 file
+  x.pkg  download piped to a shell  8  (didn't finish)";
         assert_eq!(out, want);
     }
 
