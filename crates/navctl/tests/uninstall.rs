@@ -611,7 +611,7 @@ fn binary_failure() {
     assert_eq!(
         err(&o),
         "error: could not remove ~/.local/bin/navctl: Permission denied\n\
-         Fix the permissions on ~/.local/bin, then run: ~/.local/bin/navctl uninstall\n"
+         Fix the permissions on ~/.local/bin, then run: navctl uninstall\n"
     );
     assert!(fx.untouched(), "nothing after the binary runs");
 

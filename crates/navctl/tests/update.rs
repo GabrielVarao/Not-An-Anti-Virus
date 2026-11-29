@@ -425,9 +425,7 @@ fn check_available() {
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
-        format!(
-            "navctl {NEW} is available (you have {VERSION})\nUpdate with: ~/.local/bin/navctl update\n"
-        )
+        format!("navctl {NEW} is available (you have {VERSION})\nUpdate with: navctl update\n")
     );
     fx.assert_untouched(&before);
 }
@@ -662,11 +660,8 @@ fn root_refused() {
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(
         err(&o),
-        format!(
-            "error: update must not run as root\n\
-             Nothing was changed. Run it as your normal user: '{}' update\n",
-            fx.navctl().display()
-        )
+        "error: update must not run as root\n\
+         Nothing was changed. Run it as your normal user: navctl update\n"
     );
     fx.assert_untouched(&before);
 }
@@ -727,7 +722,7 @@ fn missing_asset() {
     fs::remove_file(fx.asset()).unwrap();
     fx.refused(&format!(
         "error: could not download navctl-{NEW}-{ARM}.tar.gz\n\
-         Nothing was changed. Check your connection, then run: ~/.local/bin/navctl update\n"
+         Nothing was changed. Check your connection, then run: navctl update\n"
     ));
 }
 
@@ -738,7 +733,7 @@ fn missing_sums() {
     fs::remove_file(fx.rel.join("SHA256SUMS")).unwrap();
     fx.refused(
         "error: could not download SHA256SUMS\n\
-         Nothing was changed. Check your connection, then run: ~/.local/bin/navctl update\n",
+         Nothing was changed. Check your connection, then run: navctl update\n",
     );
 }
 
@@ -804,7 +799,7 @@ fn bin_dir_locked() {
     assert_eq!(
         err(&o),
         "error: cannot write to ~/.local/bin: Permission denied\n\
-             Nothing was changed. Fix the permissions on ~/.local/bin, then run: ~/.local/bin/navctl update\n"
+             Nothing was changed. Fix the permissions on ~/.local/bin, then run: navctl update\n"
     );
     assert_eq!(out(&o), "");
     fs::set_permissions(&fx.bin, fs::Permissions::from_mode(0o755)).unwrap();

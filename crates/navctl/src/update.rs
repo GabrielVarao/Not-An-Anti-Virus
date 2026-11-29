@@ -80,10 +80,11 @@ struct Ctx {
 }
 
 impl Ctx {
-    /// The command that reruns this subcommand.
+    /// The command that reruns this subcommand, by name: the install puts
+    /// navctl on `PATH`.
     fn rerun(&self, check: bool) -> String {
         let flag = if check { " --check" } else { "" };
-        format!("{} update{flag}", self.who.shell_arg(&self.exe))
+        format!("navctl update{flag}")
     }
 
     fn install_dir_is_default(&self) -> bool {
@@ -151,7 +152,7 @@ fn resolve_ctx() -> Result<Ctx, Failure> {
             "update must not run as root",
             "Nothing was changed. Run it as your normal user:",
         )
-        .cmd(format!("{} update", shell_word(&exe.to_string_lossy()))));
+        .cmd("navctl update".into()));
     }
     let home = match std::env::var_os("HOME").map(PathBuf::from) {
         Some(h) if h.is_absolute() => h,

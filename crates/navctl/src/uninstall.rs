@@ -89,7 +89,7 @@ fn sudo_user() -> Result<(u32, u32, PathBuf), String> {
 /// Under real root, permanently becomes the sudo user, so the home-directory
 /// steps can't be redirected (swapped symlinks) to anything that user
 /// couldn't already change. A no-op otherwise.
-fn drop_to_user(env: &Env, exe: &Path) -> Result<(), Failure> {
+fn drop_to_user(env: &Env) -> Result<(), Failure> {
     let (Some(uid), Some(gid)) = (env.uid, env.gid) else {
         return Ok(());
     };
@@ -114,7 +114,7 @@ fn drop_to_user(env: &Env, exe: &Path) -> Result<(), Failure> {
         ),
         "Your files were left in place. Finish without sudo:",
     )
-    .cmd(format!("{} uninstall", env.shell_arg(exe))))
+    .cmd("navctl uninstall".into()))
 }
 
 fn resolve_env(exe: &Path) -> Result<Env, Failure> {
@@ -228,12 +228,12 @@ fn remove_service(env: &Env, ops: &dyn SystemOps, exe: &Path) -> Result<(), Fail
 }
 
 /// Removes the installed binary; its failure keeps the receipt.
-fn remove_binary(env: &Env, ui: &Ui, r: &Receipt, exe: &Path) -> Result<(), Failure> {
+fn remove_binary(env: &Env, ui: &Ui, r: &Receipt) -> Result<(), Failure> {
     let bin = Path::new(&r.binary_path);
     let shown = env.show(bin);
     let fail = |why: String, next: String| {
         Failure::new(format!("could not remove {shown}: {}", san(&why)), next)
-            .cmd(format!("{} uninstall", env.shell_arg(exe)))
+            .cmd("navctl uninstall".into())
     };
     let io_fail = |e: std::io::Error| {
         let next = if denied(&e) {
@@ -507,7 +507,7 @@ fn execute(ui: &Ui) -> Result<(), Failure> {
         ui.step("Removed the navd service");
         ui.detail("Full Disk Access grant reset is best-effort; check System Settings.");
     }
-    drop_to_user(&env, &exe)?;
+    drop_to_user(&env)?;
 
     let ReceiptState::Found(r) = &receipt else {
         return unmanaged(ui, &env, &exe, present, &receipt);
@@ -516,7 +516,7 @@ fn execute(ui: &Ui) -> Result<(), Failure> {
         return unmanaged(ui, &env, &exe, present, &receipt);
     }
 
-    remove_binary(&env, ui, r, &exe)?;
+    remove_binary(&env, ui, r)?;
     remove_path_block(&env, ui, r)?;
     remove_receipt(&env, ui)?;
     ui.out("");
@@ -612,7 +612,7 @@ mod tests {
             fake_service: true,
         };
         if !crate::service::is_root() {
-            assert!(drop_to_user(&env, Path::new("/x/navctl")).is_ok());
+            assert!(drop_to_user(&env).is_ok());
         }
     }
 }
