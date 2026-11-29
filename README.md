@@ -58,6 +58,7 @@ NAV is in **early development** (v0.22.2).
 - [x] `navctl scan`: a verdict for a file, a folder or a `.app` bundle
 - [x] `navctl rules test`: the full signal-by-signal breakdown, as text or JSON
 - [x] `navctl rules list`: the active ruleset
+- [x] Install, update and uninstall: `install.sh`, `navctl update`, `navctl uninstall`
 
 Scanning runs entirely as your own user: no background service, no root, no
 special macOS permissions.
@@ -80,7 +81,7 @@ that they're unavailable rather than pretending to work.
 ## Install
 
 On macOS, the install script downloads a released `navctl`, checks it, and
-puts it in `~/.local/bin` (it works from the first published release):
+puts it in `~/.local/bin`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | sh
@@ -103,6 +104,15 @@ does:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | NAV_MODIFY_PATH=1 sh
 ```
+
+`navctl update` installs the latest release, with the same checks, but only
+when you run it: NAV never checks for updates on its own. `navctl update
+--check` just reports whether a newer release exists.
+
+`navctl uninstall` removes `navctl`, its install record, and the `PATH` line
+the script added (when nothing else is in that directory). If the `navd`
+service is installed, it removes that first, which needs
+`sudo navctl uninstall`.
 
 To build from source instead, you need Rust 1.88 or newer. macOS is the
 target platform. NAV also builds
