@@ -53,11 +53,12 @@ macOS's built-in defences turned on.
 
 ## Status
 
-NAV is in **early development** (v0.22.2).
+NAV is in **early development** (v0.23.0).
 
 - [x] `navctl scan`: a verdict for a file, a folder or a `.app` bundle
 - [x] `navctl rules test`: the full signal-by-signal breakdown, as text or JSON
 - [x] `navctl rules list`: the active ruleset
+- [x] Install, update and uninstall: `install.sh`, `navctl update`, `navctl uninstall`
 
 Scanning runs entirely as your own user: no background service, no root, no
 special macOS permissions.
@@ -79,7 +80,42 @@ that they're unavailable rather than pretending to work.
 
 ## Install
 
-Requires Rust 1.88 or newer. macOS is the target platform. NAV also builds
+On macOS, the install script downloads a released `navctl`, checks it, and
+puts it in `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | sh
+```
+
+`NAV_VERSION=X.Y.Z` pins a version, `NAV_INSTALL_DIR` changes the directory,
+and `NAV_FORCE=1` replaces a `navctl` the script didn't install. Set them on
+the `sh` side of the pipe, where the script runs:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | NAV_VERSION=0.23.0 sh
+```
+
+It never needs root. If the install directory isn't on your `PATH`, it asks
+before adding it to `~/.zshrc` (or `~/.bash_profile` for bash), and only when
+run in a terminal. Otherwise it prints the line to add yourself.
+`NAV_MODIFY_PATH=1` adds it without asking and `NAV_MODIFY_PATH=0` never
+does:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | NAV_MODIFY_PATH=1 sh
+```
+
+`navctl update` installs the latest release, with the same checks, but only
+when you run it: NAV never checks for updates on its own. `navctl update
+--check` just reports whether a newer release exists.
+
+`navctl uninstall` removes `navctl`, its install record, and the `PATH` line
+the script added (when nothing else is in that directory). If the `navd`
+service is installed, it removes that first, which needs
+`sudo navctl uninstall`.
+
+To build from source instead, you need Rust 1.88 or newer. macOS is the
+target platform. NAV also builds
 and runs on Linux, but the macOS-only checks (code signing, notarization, the
 quarantine attribute) are skipped there, so results are marked `Partial`.
 
@@ -89,8 +125,7 @@ cd Not-An-Anti-Virus
 cargo install --locked --path crates/navctl
 ```
 
-This puts `navctl` in `~/.cargo/bin`. An install script and a Homebrew tap
-are planned.
+This puts `navctl` in `~/.cargo/bin`. A Homebrew tap is planned.
 
 ## Usage
 
