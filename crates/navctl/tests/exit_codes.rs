@@ -114,7 +114,6 @@ fn max_files_flag_sets_the_walk_budget() {
     for cmd in [&["scan"][..], &["rules", "test"][..]] {
         let cut = navctl(&[cmd, &["--max-files", "1"]].concat(), dir.path());
         assert_eq!(cut.status.code(), Some(3), "{cmd:?}");
-        // `scan` warns on stderr; `rules test` in its stdout report.
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&cut.stdout),
@@ -146,7 +145,7 @@ fn max_total_bytes_flag_sets_the_byte_budget() {
 
     let cut = navctl(&["scan", "--max-total-bytes", "1"], dir.path());
     assert_eq!(cut.status.code(), Some(3));
-    assert!(String::from_utf8_lossy(&cut.stderr).contains("max-total-bytes"));
+    assert!(String::from_utf8_lossy(&cut.stdout).contains("max-total-bytes"));
 }
 
 /// A budget that admits no file is partial coverage (exit 3, with the
@@ -158,17 +157,17 @@ fn a_budget_that_admits_no_file_is_indeterminate() {
     for cmd in [&["scan"][..], &["rules", "test"][..]] {
         let out = navctl(&[cmd, &["--max-files", "0"]].concat(), dir.path());
         assert_eq!(out.status.code(), Some(3), "{cmd:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stderr.contains("scan budget reached (max-files)"),
-            "{cmd:?}: {stderr}"
+            stdout.contains("Scan budget reached (max-files)"),
+            "{cmd:?}: {stdout}"
         );
     }
     let json = navctl(&["rules", "test", "--json", "--max-files", "0"], dir.path());
     assert!(String::from_utf8_lossy(&json.stdout).contains("\"coverage_complete\": false"));
 }
 
-/// #159: a subdirectory skipped without `--recursive` is named on stderr,
+/// #159: a subdirectory skipped without `--recursive` is named on stdout,
 /// and the note alone does not change the exit code.
 #[test]
 fn subdir_note_keeps_exit_code() {
@@ -180,12 +179,12 @@ fn subdir_note_keeps_exit_code() {
 
     let out = run_scan(dir.path());
 
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("1 subdirectory of ") && stderr.contains("(use --recursive)"),
-        "stderr: {stderr}"
+        stdout.contains("1 subfolder not scanned") && stdout.contains("--recursive"),
+        "stdout: {stdout}"
     );
-    assert_eq!(out.status.code(), baseline, "stderr: {stderr}");
+    assert_eq!(out.status.code(), baseline, "stdout: {stdout}");
 }
 
 /// Parse each stdout line of `navctl scan --json` as one JSON object.

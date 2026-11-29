@@ -69,12 +69,11 @@ fn assert_terminal_safe(out: &Output) {
 #[test]
 fn scan_human_output_is_terminal_safe() {
     let dir = fixture();
-    let out = navctl(&["scan"], dir.path(), &["--recursive"]);
+    let out = navctl(&["scan"], dir.path(), &["--recursive", "--verbose"]);
     assert_terminal_safe(&out);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains('\u{FFFD}'), "{text:?}");
     assert!(text.contains(FILE_SAFE), "{text:?}");
-    assert_eq!(text.lines().count(), 2, "one line per file: {text:?}");
 }
 
 #[test]
