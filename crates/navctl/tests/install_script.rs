@@ -708,7 +708,8 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         let (fx, o) = with_gh("ghbad", "2.102.0", |_, c| {
             c.env("FAKE_GH_VERIFY", "1");
         });
-        expect_fail(&o, "attestation");
+        expect_fail(&o, "could not verify the build attestation for");
+        assert!(err(&o).contains("Check gh auth status and your network"));
         assert!(!fx.installed().exists());
         assert!(!fx.receipt().exists());
         fx.assert_clean();
