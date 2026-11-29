@@ -505,6 +505,25 @@ fn path_line_gone() {
     assert_eq!(fx.zshrc_text(), "alias a=b\n");
 }
 
+/// `~/.local` is a symlink (dotfile managers); install.sh records the
+/// `pwd -P` path but writes the literal `$HOME/.local/bin` export.
+#[test]
+fn local_symlinked() {
+    let fx = Fx::new("locallink");
+    let real = fx.home.join("dots/local");
+    fs::create_dir_all(fx.home.join("dots")).unwrap();
+    fs::rename(fx.home.join(".local"), &real).unwrap();
+    symlink(&real, fx.home.join(".local")).unwrap();
+    let canon = real.join("bin/navctl").display().to_string();
+    let receipt = fs::read_to_string(fx.receipt()).unwrap();
+    let receipt = receipt.replace(&fx.navctl().display().to_string(), &canon);
+    fs::write(fx.receipt(), receipt).unwrap();
+    let o = run_at(&fx, Path::new(&canon));
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("Removed the PATH line"), "{}", out(&o));
+    assert_eq!(fx.zshrc_text(), "alias ll='ls -l'\nexport EDITOR=vi\n");
+}
+
 #[test]
 fn no_path_edit() {
     let fx = Fx::new("noedit");
