@@ -18,8 +18,8 @@ use nav_service::{
 
 use crate::exit;
 use crate::lifecycle::{
-    brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, shell_word, Failure,
-    Receipt, ReceiptState, Ui, Who,
+    brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, shell_word,
+    sweep_update_leftovers, Failure, Receipt, ReceiptState, Ui, Who,
 };
 
 /// Contract with `install.sh` (§13): matched exactly.
@@ -516,6 +516,9 @@ fn execute(ui: &Ui) -> Result<(), Failure> {
         return unmanaged(ui, &env, &exe, present, &receipt);
     }
 
+    // A killed update's leftovers would keep the PATH line and the data dir.
+    let bin = Path::new(&r.binary_path);
+    sweep_update_leftovers(&env, bin.parent().unwrap_or(bin));
     remove_binary(&env, ui, r)?;
     remove_path_block(&env, ui, r)?;
     remove_receipt(&env, ui)?;
