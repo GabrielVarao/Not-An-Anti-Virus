@@ -4,7 +4,8 @@
 //!
 //! Debug builds read test-only overrides: `NAV_TEST_ROOT` (act as root),
 //! `NAV_TEST_LATEST` (the latest version, skipping the lookup) and
-//! `NAV_TEST_RELEASE_BASE` (download from this `https` or `file` URL).
+//! `NAV_TEST_RELEASE_BASE` (download from this `https` or `file` URL) and
+//! `NAV_TEST_VERSION_MS` (the new binary's `--version` time limit).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -12,7 +13,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -415,9 +416,19 @@ fn extract(archive: &Path, stage: &Path, asset: &str) -> Result<PathBuf, Failure
     }
 }
 
-/// Runs the new binary's `--version` (at most 10 s, 4 KiB of output) and
-/// returns what it printed.
+/// Runs the new binary's `--version` (4 KiB of output, 10 s for the whole
+/// run) and returns what it printed; `None` if it failed or ran over.
 fn reported_version(bin: &Path) -> Option<String> {
+    #[allow(unused_mut)]
+    let mut limit = Duration::from_secs(10);
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("NAV_TEST_VERSION_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        limit = Duration::from_millis(ms);
+    }
+    let deadline = Instant::now() + limit;
     let mut child = Command::new(bin)
         .arg("--version")
         .stdin(Stdio::null())
@@ -432,19 +443,22 @@ fn reported_version(bin: &Path) -> Option<String> {
         let _ = (&mut stdout).take(4096).read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let got = rx.recv_timeout(Duration::from_secs(10));
-    let status = match &got {
-        Ok(_) => child.wait().ok(),
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            None
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
     };
-    let buf = got.ok()?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    let buf = rx.recv_timeout(left.max(Duration::from_millis(100))).ok()?;
     status
-        .filter(|s| s.success())
-        .map(|_| String::from_utf8_lossy(&buf).trim_end().to_string())
+        .success()
+        .then(|| String::from_utf8_lossy(&buf).trim_end().to_string())
 }
 
 /// Writes `data` to `path` through a new file with mode 0600; the caller

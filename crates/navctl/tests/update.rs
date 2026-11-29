@@ -703,6 +703,27 @@ fn wrong_version() {
     ));
 }
 
+/// A new binary that closes stdout and keeps running is cut off at the limit.
+#[test]
+fn version_hangs() {
+    let fx = Fx::new("hang");
+    fx.release_with(NEW, NEW, Some("exec >&-\nsleep 30"), &[]);
+    let before = fx.snapshot();
+    let t = std::time::Instant::now();
+    let o = fx
+        .cmd(&["update"])
+        .env("NAV_TEST_VERSION_MS", "500")
+        .output()
+        .unwrap();
+    assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(o.status.code(), Some(4));
+    assert_eq!(
+        err(&o),
+        "error: the downloaded navctl does not run\nNothing was changed.\n"
+    );
+    fx.assert_untouched(&before);
+}
+
 #[test]
 fn does_not_run() {
     let fx = Fx::new("norun");
