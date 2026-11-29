@@ -584,7 +584,7 @@ fn folder_rows(view: &View, tier: Tier, rs: &[&ScanResult], w: usize) -> Vec<Str
                 .item_lines(r, 0, "")
                 .into_iter()
                 .next()
-                .unwrap_or_default(),
+                .unwrap_or_else(|| style.clip(&view.top_reason(r), REASON_CAP)),
             _ => style.clip(&view.top_reason(r), REASON_CAP),
         })
         .collect();
@@ -621,14 +621,10 @@ fn folder_rows(view: &View, tier: Tier, rs: &[&ScanResult], w: usize) -> Vec<Str
             if lines.is_empty() {
                 // The only gap belongs to a rule that scored: say so on its
                 // finding, as the other views do.
-                let top = view.weighted(r).first().copied();
-                let line = match top {
+                let line = match view.weighted(r).first() {
                     Some(s) => format!(
                         "{}  {:>sw$}{}",
-                        pad(
-                            &style.clip(&style.prose(&short_reason(s).what), REASON_CAP),
-                            rw
-                        ),
+                        pad(reason, rw),
                         r.score,
                         view.unfinished_tag(r, &s.id)
                     ),
@@ -1567,13 +1563,19 @@ Not fully checked - 2 files
         r.coverage_gaps = vec![CoverageGap::RuleIncomplete {
             rule: "suspicious-strings".into(),
         }];
-        let scan = target("/d", TargetKind::Directory, vec![r]);
+        let mut z = res("/d/z.bin", 4, vec![sig("unsigned-binary", 4, "x")]);
+        z.completeness = ScanCompleteness::Partial;
+        z.coverage_gaps = vec![CoverageGap::RuleNotApplicable {
+            rule: "high-entropy-content".into(),
+        }];
+        let scan = target("/d", TargetKind::Directory, vec![r, z]);
         let out = scan_folder(&plain(&scan), false);
         let want = "\
-Scanned 1 file in /d
+Scanned 2 files in /d
 
-Not fully checked - 1 file
-  x.pkg  download piped to a shell  8  (didn't finish)";
+Not fully checked - 2 files
+  x.pkg  download piped to a shell                 8  (didn't finish)
+  z.bin  check couldn't run: high-entropy-content  4";
         assert_eq!(out, want);
     }
 
