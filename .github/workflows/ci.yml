@@ -25,9 +25,11 @@ on:
         type: boolean
         default: false
 
-# A newer push to the same branch/PR supersedes an in-flight run.
+# A newer push to the same branch/PR supersedes an in-flight run. The event
+# is in the group so a nightly or dispatched run can't cancel main's push
+# run, which release.yml waits on.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 # Jobs that need more ask for it themselves.

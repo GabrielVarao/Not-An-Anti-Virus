@@ -304,7 +304,10 @@ fn is_export(env: &Env, dir: &Path, line: &[u8]) -> bool {
         return false;
     };
     if value == "$HOME/.local/bin" {
-        return dir == env.home_canon.join(".local/bin") || dir == env.home.join(".local/bin");
+        let default = env.home.join(".local/bin");
+        return dir == default
+            || dir == env.home_canon.join(".local/bin")
+            || fs::canonicalize(&default).is_ok_and(|c| c == dir);
     }
     let mut path = String::new();
     let mut chars = value.chars();
