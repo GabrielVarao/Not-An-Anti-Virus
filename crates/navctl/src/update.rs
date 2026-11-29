@@ -506,17 +506,24 @@ fn require_managed<'a>(ctx: &Ctx, state: &'a ReceiptState) -> Result<Managed<'a>
             });
         }
         ReceiptState::Found(r) => {
-            return Err(Failure::new(
+            let other = Path::new(&r.binary_path);
+            if fs::symlink_metadata(other).is_ok_and(|m| m.file_type().is_file()) {
+                return Err(Failure::new(
+                    format!(
+                        "this navctl isn't the one the NAV installer manages ({})",
+                        ctx.who.show(other)
+                    ),
+                    "Update that one with:",
+                )
+                .cmd(format!("{} update", ctx.who.shell_arg(other))));
+            }
+            (
                 format!(
-                    "this navctl isn't the one the NAV installer manages ({})",
-                    ctx.who.show(Path::new(&r.binary_path))
+                    "the install receipt is for {}, which is gone",
+                    ctx.who.show(other)
                 ),
-                "Update that one with:",
+                ctx.unmanaged_hint(),
             )
-            .cmd(format!(
-                "{} update",
-                ctx.who.shell_arg(Path::new(&r.binary_path))
-            )));
         }
         ReceiptState::Unreadable(w) => (
             format!(
@@ -532,6 +539,30 @@ fn require_managed<'a>(ctx: &Ctx, state: &'a ReceiptState) -> Result<Managed<'a>
         ),
     };
     Err(Failure::new(format!("{why}, so update can't replace it"), hint.0).cmd(hint.1))
+}
+
+/// `require_managed`, then the receipt's hash must match the binary: the
+/// checks `update` makes before touching anything.
+fn require_current<'a>(ctx: &Ctx, state: &'a ReceiptState) -> Result<Managed<'a>, Failure> {
+    let managed = require_managed(ctx, state)?;
+    let exe = &ctx.exe;
+    match sha256_file(exe) {
+        Ok(h) if h == managed.receipt.binary_sha256 => Ok(managed),
+        Ok(_) => Err(Failure::new(
+            format!("{} was modified since it was installed", ctx.who.show(exe)),
+            "Nothing was changed. Reinstall it with:",
+        )
+        .cmd(ctx.reinstall_cmd())),
+        Err(e) => Err(Failure::new(
+            format!(
+                "could not read {}: {}",
+                ctx.who.show(exe),
+                san(&io_text(&e))
+            ),
+            "Nothing was changed. Fix that, then run:",
+        )
+        .cmd(ctx.rerun(false))),
+    }
 }
 
 fn arrow(ui: &Ui) -> &'static str {
@@ -559,10 +590,9 @@ fn run_check(ctx: &Ctx, ui: &Ui, json: bool, cur: Ver, latest: &str, lv: Ver) {
     }
     if available {
         let state = load_receipt(&ctx.who);
-        let here = matches!(&state, ReceiptState::Found(r) if Path::new(&r.binary_path) == ctx.exe);
-        let (next, cmd) = match require_managed(ctx, &state) {
-            Err(f) if !here => (f.next, f.cmd.unwrap_or_default()),
-            _ => ("Update with:".to_string(), ctx.rerun(false)),
+        let (next, cmd) = match require_current(ctx, &state) {
+            Ok(_) => ("Update with:".to_string(), ctx.rerun(false)),
+            Err(f) => (f.next, f.cmd.unwrap_or_default()),
         };
         ui.head(&format!(
             "navctl {latest} is available (you have {version})"
@@ -610,31 +640,9 @@ fn execute(ui: &Ui, check: bool, json: bool) -> Result<(), Failure> {
     }
 
     let state = load_receipt(&ctx.who);
-    let managed = require_managed(&ctx, &state)?;
+    let managed = require_current(&ctx, &state)?;
     let r = managed.receipt;
     let exe = &ctx.exe;
-    match sha256_file(exe) {
-        Ok(h) if h == r.binary_sha256 => {}
-        Ok(_) => {
-            return Err(Failure::new(
-                format!("{} was modified since it was installed", ctx.who.show(exe)),
-                "Nothing was changed. Reinstall it with:",
-            )
-            .cmd(ctx.reinstall_cmd()))
-        }
-        Err(e) => {
-            return Err(Failure::new(
-                format!(
-                    "could not read {}: {}",
-                    ctx.who.show(exe),
-                    san(&io_text(&e))
-                ),
-                "Nothing was changed. Fix that, then run:",
-            )
-            .cmd(ctx.rerun(false)))
-        }
-    }
-
     let dir = exe.parent().unwrap_or(exe);
     let scratch = Scratch::create(dir).map_err(|e| {
         let next = if denied(&e) {

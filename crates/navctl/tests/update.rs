@@ -866,3 +866,62 @@ fn receipt_matches_script() {
         assert_eq!(got, fs::read_to_string(&want_file).unwrap());
     }
 }
+
+#[test]
+fn deleted_managed() {
+    let fx = Fx::new("gone");
+    let other = fx.root.join("elsewhere");
+    fs::create_dir_all(&other).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_navctl"), other.join("navctl")).unwrap();
+    fs::remove_file(fx.navctl()).unwrap();
+    let o = Command::new(other.join("navctl"))
+        .arg("update")
+        .env_clear()
+        .env("HOME", &fx.home)
+        .env("NAV_TEST_LATEST", NEW)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4));
+    assert_eq!(
+        err(&o),
+        format!(
+            "error: the install receipt is for ~/.local/bin/navctl, which is gone, so update can't replace it\n\
+             To install the latest release in ~/.local/bin instead, run: {SCRIPT}\n"
+        )
+    );
+}
+
+#[test]
+fn check_drifted() {
+    let fx = Fx::new("check-drift");
+    let mut data = fs::read(fx.navctl()).unwrap();
+    data.push(0);
+    fs::write(fx.navctl(), data).unwrap();
+    let o = fx.cmd(&["update", "--check"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {NEW} is available (you have {VERSION})\nNothing was changed. Reinstall it with: {SCRIPT}\n"
+        )
+    );
+    let o = fx.cmd(&["update", "--check", "--json"]).output().unwrap();
+    assert_eq!(
+        out(&o),
+        format!("{{\"current\":\"{VERSION}\",\"latest\":\"{NEW}\",\"update_available\":true}}\n")
+    );
+}
+
+#[test]
+fn check_bad_target() {
+    let fx = Fx::new("check-target");
+    fx.write_receipt(&fx.navctl(), "riscv64-apple-darwin", None);
+    let o = fx.cmd(&["update", "--check"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {NEW} is available (you have {VERSION})\nNothing was changed. Reinstall with: {SCRIPT}\n"
+        )
+    );
+}
