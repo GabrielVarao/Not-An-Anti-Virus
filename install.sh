@@ -210,7 +210,8 @@ EOT
         return
     fi
     gh attestation verify "$WORK/$1" --repo "$REPO" --cert-identity "$SIGNER" >/dev/null 2>&1 ||
-        bad_download "build attestation verification failed for $1"
+        die "could not verify the build attestation for $1" "Nothing was changed. Check gh auth status and your network, then try again; if it keeps failing, report it at:
+  $ECY$REPORT_URL$ERZ"
     step "Verified build attestation"
 }
 
