@@ -46,24 +46,36 @@ pub fn not_walked_notes(scan: &TargetScan, all_links: bool) -> Vec<String> {
     let root = scan.root.display();
     let mut notes = Vec::new();
     if nw.subdirs > 0 {
+        let (noun, pronoun) = if nw.subdirs == 1 {
+            ("subfolder", "it")
+        } else {
+            ("subfolders", "them")
+        };
         notes.push(format!(
-            "{} subdirector{} of {root} not scanned (use --recursive)",
-            nw.subdirs,
-            if nw.subdirs == 1 { "y" } else { "ies" }
+            "{} {noun} not scanned. Add --recursive to include {pronoun}.",
+            nw.subdirs
         ));
     }
     if nw.links_outside > 0 {
+        let (noun, verb) = if nw.links_outside == 1 {
+            ("symlink", "points")
+        } else {
+            ("symlinks", "point")
+        };
         notes.push(format!(
-            "{} symlink(s) under {root} point outside it (not followed)",
+            "{} {noun} {verb} outside {root}, not followed.",
             nw.links_outside
         ));
     }
     let inside = nw.links_and_special - nw.links_outside;
     if all_links && inside > 0 {
         let other = if nw.links_outside > 0 { "other " } else { "" };
-        notes.push(format!(
-            "{inside} {other}symlink(s) or special file(s) under {root} not followed"
-        ));
+        let what = if inside == 1 {
+            "symlink or special file was"
+        } else {
+            "symlinks or special files were"
+        };
+        notes.push(format!("{inside} {other}{what} not followed."));
     }
     notes
 }
@@ -159,11 +171,10 @@ fn sentence(s: &str) -> String {
 }
 
 /// Plain-words lines for the coverage gaps of `result` that no signal
-/// already explains: a zero-weight signal whose rule has a gap
-/// (`uninspected-container`) is the explanation, so the gap is not
-/// repeated. Rule gaps of one kind merge into one line.
+/// already explains: a rule that produced a signal prints its gap there, so
+/// the gap is not repeated. Rule gaps of one kind merge into one line.
 pub fn gap_notes(result: &ScanResult) -> Vec<String> {
-    let explained = |rule: &str| result.signals.iter().any(|s| s.weight == 0 && s.id == rule);
+    let explained = |rule: &str| result.signals.iter().any(|s| s.id == rule);
     let mut notes = Vec::new();
     let mut not_run = Vec::new();
     let mut unfinished = Vec::new();
@@ -712,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn matched_lead_in_needs_a_count() {
+    fn matched_needs_count() {
         assert_eq!(what("x", "matched files: a; b"), "matched files: a");
         assert_eq!(
             what("x", "matched 3 indicator(s):"),
@@ -730,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn container_reason_splits_the_next_step() {
+    fn container_next_step() {
         let id = UNINSPECTED_CONTAINER_ID;
         let r = short_reason(&signal(
             id,
@@ -764,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn gap_notes_use_plain_words() {
+    fn gap_notes_plain() {
         let gaps = vec![
             CoverageGap::Unreadable,
             CoverageGap::Truncated,
@@ -795,7 +806,7 @@ mod tests {
 
     /// The zero-weight container signal is the one explanation of its gap.
     #[test]
-    fn a_gap_with_its_own_signal_prints_once() {
+    fn gap_prints_once() {
         let r = ScanResult {
             coverage_gaps: vec![CoverageGap::RuleIncomplete {
                 rule: UNINSPECTED_CONTAINER_ID.into(),
@@ -811,9 +822,6 @@ mod tests {
             signals: vec![signal("installer-script-suspicious", 17, "x")],
             ..sample_result()
         };
-        assert_eq!(
-            gap_notes(&scoring),
-            vec!["check didn't finish: installer-script-suspicious".to_string()]
-        );
+        assert!(gap_notes(&scoring).is_empty());
     }
 }

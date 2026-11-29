@@ -6,12 +6,12 @@
 use std::cmp::Reverse;
 use std::path::Path;
 
+use nav_core::BudgetOutcome;
 use nav_core::{
     gap_notes, is_disk_image_signal, short_reason, terminal_safe, MatchedSignal, Recommendation,
     ScanCompleteness, ScanResult, TargetKind, TargetScan, HIGH_SCORE_THRESHOLD,
     MEDIUM_SCORE_THRESHOLD, UNINSPECTED_CONTAINER_ID,
 };
-use nav_core::{BudgetOutcome, NotWalked};
 
 use crate::diskimage::ImageReport;
 use crate::ui::Ui;
@@ -54,8 +54,14 @@ impl Style {
         self.paint("2", s)
     }
 
-    /// `s` made safe to print; plain output keeps to ASCII punctuation.
+    /// A path or name made safe to print.
     fn text(self, s: &str) -> String {
+        terminal_safe(s).into_owned()
+    }
+
+    /// A description or note made safe to print; plain output keeps to ASCII
+    /// punctuation. Never for paths.
+    fn prose(self, s: &str) -> String {
         let safe = terminal_safe(s);
         if self.glyphs {
             safe.into_owned()
@@ -191,21 +197,46 @@ fn spaces(n: usize) -> String {
     " ".repeat(n)
 }
 
-/// `p` as one shell word: single-quoted unless it only has characters that
-/// are safe unquoted. A leading `~` or `-` is quoted (or made `./`-relative)
-/// so pasting never expands or parses it.
+/// `p` as one shell word. Plain when it only has characters that are safe
+/// unquoted, single-quoted otherwise, and ANSI-C `$'...'` (all ASCII, exact
+/// bytes) when it holds anything `terminal_safe` would replace or is not
+/// UTF-8, so the pasted command names the same path. A relative path
+/// starting with `-` gets `./`; a leading `~` or `=` is quoted.
 fn shell_arg(p: &Path) -> String {
-    let s = p.to_string_lossy();
+    use std::os::unix::ffi::OsStrExt;
+    let mut bytes = p.as_os_str().as_bytes().to_vec();
+    if bytes.first() == Some(&b'-') {
+        bytes.splice(0..0, *b"./");
+    }
+    let Ok(s) = std::str::from_utf8(&bytes) else {
+        return ansi_quote(&bytes);
+    };
+    if matches!(terminal_safe(s), std::borrow::Cow::Owned(_)) {
+        return ansi_quote(&bytes);
+    }
     let plain = |(i, c): (usize, char)| {
-        c.is_ascii_alphanumeric() || "_./:@%+=-".contains(c) || (c == '~' && i > 0)
+        c.is_ascii_alphanumeric() || "_./:@%+-".contains(c) || (i > 0 && (c == '~' || c == '='))
     };
     if !s.is_empty() && s.chars().enumerate().all(plain) {
-        if s.starts_with('-') {
-            return format!("./{s}");
-        }
-        return s.into_owned();
+        return s.to_string();
     }
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `bytes` as a bash/zsh `$'...'` word: printable ASCII as is, `\\` and `'`
+/// escaped, every other byte as `\xNN` (`\u` is not in bash 3.2).
+fn ansi_quote(bytes: &[u8]) -> String {
+    let mut out = String::from("$'");
+    for &b in bytes {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'\'' => out.push_str("\\'"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn command(subcommand: &str, p: &Path) -> String {
@@ -220,7 +251,7 @@ struct Next {
 
 impl Next {
     fn render(&self, style: Style) -> String {
-        let text = style.dim(&style.text(&self.text));
+        let text = style.dim(&style.prose(&self.text));
         match &self.cmd {
             Some(c) => format!("{text}{}", style.paint("36", &terminal_safe(c))),
             None => text,
@@ -306,13 +337,13 @@ impl View<'_> {
                 reason.next.map(|text| Next { text, cmd: None })
             };
             items.push(Item {
-                what: style.text(&reason.what),
+                what: style.prose(&reason.what),
                 next,
             });
         }
         for note in gap_notes(r) {
             items.push(Item {
-                what: style.text(&note),
+                what: style.prose(&note),
                 next: None,
             });
         }
@@ -334,8 +365,21 @@ impl View<'_> {
     fn top_reason(&self, r: &ScanResult) -> String {
         self.weighted(r)
             .first()
-            .map(|s| self.style.text(&short_reason(s).what))
+            .map(|s| self.style.prose(&short_reason(s).what))
             .unwrap_or_default()
+    }
+
+    /// ` (didn't finish)`, dim, when `r` has a `rule-incomplete` gap for `rule`.
+    fn unfinished_tag(&self, r: &ScanResult, rule: &str) -> String {
+        let hit = r
+            .coverage_gaps
+            .iter()
+            .any(|g| matches!(g, nav_core::CoverageGap::RuleIncomplete { rule: x } if x == rule));
+        if hit {
+            format!("  {}", self.style.dim("(didn't finish)"))
+        } else {
+            String::new()
+        }
     }
 
     /// One `reason  +W` line per scoring signal, indented by `indent`.
@@ -343,7 +387,7 @@ impl View<'_> {
         let sigs = self.weighted(r);
         let reasons: Vec<String> = sigs
             .iter()
-            .map(|s| self.style.text(&short_reason(s).what))
+            .map(|s| self.style.prose(&short_reason(s).what))
             .collect();
         let w = reasons
             .iter()
@@ -353,7 +397,15 @@ impl View<'_> {
             .min(REASON_CAP);
         sigs.iter()
             .zip(&reasons)
-            .map(|(s, reason)| format!("{}{}  {:+}", spaces(indent), pad(reason, w), s.weight))
+            .map(|(s, reason)| {
+                format!(
+                    "{}{}  {:+}{}",
+                    spaces(indent),
+                    pad(reason, w),
+                    s.weight,
+                    self.unfinished_tag(r, &s.id)
+                )
+            })
             .collect()
     }
 
@@ -422,11 +474,6 @@ pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
     let style = view.style;
     let scan = view.scan;
     let root = view.root();
-    let NotWalked {
-        subdirs,
-        links_and_special,
-        links_outside,
-    } = scan.not_walked;
     let mut notes = Vec::new();
     if let BudgetOutcome::Exhausted(limits) = scan.budget {
         notes.push(format!(
@@ -444,35 +491,14 @@ pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
     }
     if let Some(image) = view.image {
         for gap in &image.gaps {
-            notes.push(format!("Partial coverage: {}", style.text(gap)));
+            notes.push(format!("Partial coverage: {}", style.prose(gap)));
         }
     }
-    if subdirs > 0 {
-        notes.push(format!(
-            "{} not scanned. Add --recursive to include {}.",
-            plural(subdirs, "subfolder", "subfolders"),
-            if subdirs == 1 { "it" } else { "them" }
-        ));
-    }
-    if links_outside > 0 {
-        notes.push(format!(
-            "{} outside {root}, not followed.",
-            plural(links_outside, "symlink points", "symlinks point")
-        ));
-    }
-    let inside = links_and_special - links_outside;
-    if all_links && inside > 0 {
-        let other = if links_outside > 0 { "other " } else { "" };
-        notes.push(format!(
-            "{inside} {other}{} not followed.",
-            if inside == 1 {
-                "symlink or special file was"
-            } else {
-                "symlinks or special files were"
-            }
-        ));
-    }
-    notes.into_iter().map(|n| style.dim(&n)).collect()
+    notes.extend(nav_core::not_walked_notes(scan, all_links));
+    notes
+        .into_iter()
+        .map(|n| style.dim(&style.text(&n)))
+        .collect()
 }
 
 fn dim_all(style: Style, lines: Vec<String>) -> Vec<String> {
@@ -553,7 +579,14 @@ fn folder_rows(view: &View, tier: Tier, rs: &[&ScanResult], w: usize) -> Vec<Str
     let style = view.style;
     let reasons: Vec<String> = rs
         .iter()
-        .map(|r| style.clip(&view.top_reason(r), REASON_CAP))
+        .map(|r| match tier {
+            Tier::NotChecked => view
+                .item_lines(r, 0, "")
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            _ => style.clip(&view.top_reason(r), REASON_CAP),
+        })
         .collect();
     let rw = reasons
         .iter()
@@ -578,7 +611,12 @@ fn folder_rows(view: &View, tier: Tier, rs: &[&ScanResult], w: usize) -> Vec<Str
         if tier == Tier::NotChecked {
             let lines = view.item_lines(r, 0, "");
             for (i, l) in lines.iter().enumerate() {
-                out.push(format!("{}{l}", if i == 0 { &first } else { &rest }));
+                let line = if i == 0 && r.score > 0 {
+                    format!("{}  {:>sw$}", pad(l, rw), r.score)
+                } else {
+                    l.clone()
+                };
+                out.push(format!("{}{line}", if i == 0 { &first } else { &rest }));
             }
             if lines.is_empty() {
                 out.push(format!("{first}not fully checked"));
@@ -716,7 +754,7 @@ fn file_body(view: &View, r: &ScanResult, tier: Tier) -> Vec<String> {
             if let [only] = sigs.as_slice() {
                 lines.push(format!(
                     "  {} ({}; {alerts})",
-                    style.text(&short_reason(only).what),
+                    style.prose(&short_reason(only).what),
                     r.score
                 ));
             } else {
@@ -848,16 +886,17 @@ fn block_body(view: &View, r: &ScanResult, indent: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for s in sigs {
         lines.push(format!(
-            "{}{:>4}  {}",
+            "{}{:>4}  {}{}",
             spaces(indent),
             format!("{:+}", s.weight),
-            view.style.text(&s.id)
+            view.style.text(&s.id),
+            view.unfinished_tag(r, &s.id)
         ));
         for clause in nav_core::reason_clauses(&s.description) {
             lines.push(format!(
                 "{}{}",
                 spaces(indent + 6),
-                view.style.text(&clause)
+                view.style.prose(&clause)
             ));
         }
     }
@@ -1049,7 +1088,7 @@ Not fully checked - 2 files
     }
 
     #[test]
-    fn folder_verbose_lists_minor_and_clean() {
+    fn folder_verbose() {
         let scan = folder();
         let out = scan_folder(&plain(&scan), true);
         let want = "\
@@ -1078,7 +1117,7 @@ No findings - 2 files
 
     /// Rows sort by score, then path; a long path moves its reason down.
     #[test]
-    fn folder_long_path_and_ties() {
+    fn long_path_row() {
         let long_name = format!("{}.sh", "x".repeat(50));
         let scan = target(
             "/d",
@@ -1132,7 +1171,7 @@ Scanned 3 files in /d
     }
 
     #[test]
-    fn folder_all_clean_is_two_lines() {
+    fn folder_all_clean() {
         let scan = target(
             "/d",
             TargetKind::Directory,
@@ -1197,7 +1236,7 @@ Not fully checked  /d/z.zip
 
     /// An alert that is also incomplete keeps its tier and says so.
     #[test]
-    fn alert_with_gap_is_tagged() {
+    fn alert_gap_tag() {
         let mut r = res("/d/x.pkg", 25, vec![pipe_sig(25)]);
         r.completeness = ScanCompleteness::Partial;
         r.coverage_gaps = vec![CoverageGap::RuleNotApplicable {
@@ -1277,7 +1316,7 @@ Suspicious  /A/X.app
     }
 
     #[test]
-    fn clean_bundle_is_one_line() {
+    fn clean_bundle_line() {
         let mut scan = bundle();
         scan.results.retain(|r| r.score == 0);
         assert_eq!(
@@ -1287,7 +1326,7 @@ Suspicious  /A/X.app
     }
 
     #[test]
-    fn budget_stop_makes_a_clean_bundle_unchecked() {
+    fn budget_stop_bundle() {
         let mut scan = bundle();
         scan.results.retain(|r| r.score == 0);
         scan.budget = BudgetOutcome::Exhausted(BudgetLimit::Files.into());
@@ -1303,7 +1342,7 @@ Scan budget reached (max-files); more of /A/X.app was not scanned."
     }
 
     #[test]
-    fn image_members_have_no_scan_command() {
+    fn image_member_next() {
         let scan = target(
             "/i/Foo.dmg",
             TargetKind::Directory,
@@ -1335,7 +1374,7 @@ Not fully checked  /i/Foo.dmg
     }
 
     #[test]
-    fn hostile_names_are_sanitised_before_colour() {
+    fn hostile_names() {
         let scan = target(
             "/d",
             TargetKind::Directory,
@@ -1349,7 +1388,7 @@ Not fully checked  /i/Foo.dmg
     }
 
     #[test]
-    fn plain_output_is_ascii_decoration_only() {
+    fn plain_is_ascii() {
         let scan = folder();
         let out = scan_folder(&plain(&scan), true);
         assert!(!out.contains('\x1b') && out.is_ascii(), "{out}");
@@ -1398,7 +1437,7 @@ Suspicious  /d/x.pkg (not fully checked)
     }
 
     #[test]
-    fn rules_test_folder_blocks_and_footer() {
+    fn rules_test_folder() {
         let scan = bundle();
         let out = rules_test(&plain(&scan));
         let want = "\
@@ -1453,10 +1492,84 @@ The score is the worst file's, never a sum. Suspicious from 15; high risk from 4
         assert_eq!(q("-rf"), "./-rf");
         assert_eq!(q("a$b;c"), "'a$b;c'");
         assert_eq!(q("100%"), "100%");
+        assert_eq!(q("=cmd"), "'=cmd'");
+        assert_eq!(q("a=b"), "a=b");
+        assert_eq!(q("-x y"), "'./-x y'");
+    }
+
+    /// A newline and a bidi override in a name are written as bytes, so
+    /// `terminal_safe` leaves the command alone and it pastes to the same path.
+    #[test]
+    fn control_path_command() {
+        let p = Path::new("/d/a\nb\u{202E}c.dmg");
+        let got = command("scan", p);
+        assert_eq!(got, "navctl scan $'/d/a\\x0ab\\xe2\\x80\\xaec.dmg'");
+        assert_eq!(terminal_safe(&got), got);
+        assert_eq!(shell_arg(Path::new("a'b\\c\u{7}")), "$'a\\'b\\\\c\\x07'");
+        let scan = target(
+            "/d",
+            TargetKind::Directory,
+            vec![res("/d/a\nb\u{202E}c.dmg", 0, vec![dmg_sig()])],
+        );
+        let out = scan_folder(&plain(&scan), false);
+        assert!(
+            out.contains("To check it, run: navctl scan $'/d/a\\x0ab\\xe2\\x80\\xaec.dmg'"),
+            "{out}"
+        );
+    }
+
+    /// A partly checked file with evidence shows its score in the column.
+    #[test]
+    fn unchecked_row_score() {
+        let mut r = res(
+            "/d/x.zip",
+            6,
+            vec![sig("unsigned-installer-package", 6, "x"), zip_sig()],
+        );
+        r.recommendation = Recommendation::NoAction;
+        let scan = target(
+            "/d",
+            TargetKind::Directory,
+            vec![r, res("/d/y.zip", 0, vec![zip_sig()])],
+        );
+        let out = scan_folder(&plain(&scan), false);
+        let want = "\
+Scanned 2 files in /d
+
+Not fully checked - 2 files
+  x.zip  ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)  6
+         Extract it and scan the files.
+  y.zip  ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)
+         Extract it and scan the files.";
+        assert_eq!(out, want);
+    }
+
+    /// A rule with a finding and an unfinished gap says so on the finding.
+    #[test]
+    fn signal_gap_tag() {
+        let mut r = res("/d/x.pkg", 25, vec![pipe_sig(25)]);
+        r.completeness = ScanCompleteness::Partial;
+        r.coverage_gaps = vec![CoverageGap::RuleIncomplete {
+            rule: "suspicious-strings".into(),
+        }];
+        assert_eq!(
+            one(r.clone()),
+            "\
+Suspicious  /d/x.pkg (not fully checked)
+  download piped to a shell  +25  (didn't finish)
+  Full breakdown: navctl rules test /d/x.pkg"
+        );
+        let scan = target("/d/x.pkg", TargetKind::File, vec![r]);
+        let out = rules_test(&plain(&scan));
+        assert!(
+            out.contains("   +25  suspicious-strings  (didn't finish)\n"),
+            "{out}"
+        );
+        assert!(!out.contains("Not inspected"), "{out}");
     }
 
     #[test]
-    fn clip_ends_in_an_ellipsis() {
+    fn clip_ellipsis() {
         assert_eq!(Style::PLAIN.clip("abcdefghij", 6), "abc...");
         assert_eq!(STYLED.clip("abcdefghij", 6), "abcde…");
         assert_eq!(Style::PLAIN.clip("abc", 6), "abc");

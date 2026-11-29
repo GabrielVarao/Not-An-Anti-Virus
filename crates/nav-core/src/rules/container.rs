@@ -16,6 +16,11 @@ pub const UNINSPECTED_CONTAINER_ID: &str = "uninspected-container";
 /// rule and [`is_disk_image_signal`].
 const DISK_IMAGE_PREFIX: &str = "disk image (";
 
+/// The description of an unmounted disk image of `format`.
+fn disk_image_description(format: &str) -> String {
+    format!("{DISK_IMAGE_PREFIX}{format}) not inspected — mount it read-only and scan the volume")
+}
+
 /// True for the `uninspected-container` signal of a disk image that was not
 /// mounted, as opposed to a zip or an image nested inside another container.
 pub fn is_disk_image_signal(signal: &MatchedSignal) -> bool {
@@ -185,12 +190,7 @@ impl Rule for UninspectedContainerRule {
         }
         match disk_image_format(ctx) {
             None => Err(RuleOutcome::NotApplicable),
-            Some(Some(format)) => Ok(Some(self.signal(
-                ctx,
-                format!(
-                    "{DISK_IMAGE_PREFIX}{format}) not inspected — mount it read-only and scan the volume"
-                ),
-            ))),
+            Some(Some(format)) => Ok(Some(self.signal(ctx, disk_image_description(format)))),
             Some(None) => match is_zip(ctx) {
                 None => Err(RuleOutcome::NotApplicable),
                 Some(false) => Ok(None),
@@ -221,16 +221,33 @@ mod tests {
     use crate::scan::scan_context;
     use crate::test_support::{sparse_temp_file, write_at};
 
-    /// Only the unmounted-image signal qualifies, not a zip's.
+    /// Every format the rule detects gives a recognised signal; a zip's is not.
     #[test]
-    fn disk_image_signal_is_recognised() {
-        let mut buf = vec![0u8; 4096];
-        buf[4096 - 512..4096 - 508].copy_from_slice(b"koly");
-        let r = scan_context(&embedded(buf), &[Box::new(UninspectedContainerRule)]);
-        assert!(is_disk_image_signal(&r.signals[0]), "{:?}", r.signals);
-        let mut zip = r.signals[0].clone();
-        zip.description = "ZIP-format file not fully inspected (a: b)".into();
+    fn image_signal_matches() {
+        for &(name, anchor, magic) in IMAGE_FORMATS {
+            let len = 0x9000usize;
+            let mut buf = vec![0u8; len];
+            let at = match anchor {
+                Anchor::Start(o) => o as usize,
+                Anchor::End(back) => len - back as usize,
+            };
+            buf[at..at + magic.len()].copy_from_slice(magic);
+            let r = scan_context(&embedded(buf), &[Box::new(UninspectedContainerRule)]);
+            let sig = r
+                .signals
+                .first()
+                .unwrap_or_else(|| panic!("{name}: no signal"));
+            assert!(is_disk_image_signal(sig), "{name}: {}", sig.description);
+        }
+        let mut zip = MatchedSignal {
+            id: UNINSPECTED_CONTAINER_ID.into(),
+            weight: 0,
+            description: "ZIP-format file not fully inspected (a: b)".into(),
+            category: SignalCategory::Informational,
+        };
         assert!(!is_disk_image_signal(&zip));
+        zip.description = disk_image_description("UDIF");
+        assert!(is_disk_image_signal(&zip));
     }
 
     fn embedded(buf: Vec<u8>) -> ScanContext {

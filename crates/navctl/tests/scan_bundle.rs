@@ -41,7 +41,7 @@ fn assert_json_lines(out: &Output) -> usize {
 }
 
 #[test]
-fn bundle_scan_prints_a_headline_and_counts() {
+fn bundle_headline() {
     let json = navctl(&["--json"], BUNDLE);
     let n = assert_json_lines(&json);
     assert!(n >= 2, "fixture bundle should have several files, got {n}");
@@ -52,7 +52,7 @@ fn bundle_scan_prints_a_headline_and_counts() {
     assert!(
         plain_lines
             .iter()
-            .any(|l| l.trim() == format!("App, {n} files")),
+            .any(|l| l.trim().starts_with(&format!("App, {n} files"))),
         "{plain_lines:?}"
     );
     assert!(
@@ -103,7 +103,7 @@ fn bundle_link_notes() {
 }
 
 #[test]
-fn directory_verbose_lists_clean_names() {
+fn verbose_lists_clean() {
     let plain = navctl(&[], BENIGN_DIR);
     let verbose = navctl(&["--verbose"], BENIGN_DIR);
     assert!(!plain.stdout.is_empty());

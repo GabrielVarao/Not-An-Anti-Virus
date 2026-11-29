@@ -611,7 +611,7 @@ mod tests {
         assert_eq!(v["results"][0]["path"], "/tmp/r\u{FFFD}");
     }
     #[test]
-    fn budget_warning_lists_every_limit() {
+    fn budget_lists_limits() {
         let mut scan = empty_scan(Vec::new());
         scan.budget =
             BudgetOutcome::Exhausted([BudgetLimit::TotalBytes, BudgetLimit::Files].into());

@@ -1,4 +1,5 @@
-//! Pieces `navctl uninstall` and `navctl update` share: failure reporting, shell quoting and the install receipt (§13).
+//! Pieces `navctl uninstall` and `navctl update` share: failure reporting,
+//! shell quoting and the install receipt (§13).
 //!
 //! Debug builds read `NAV_TEST_ROOT` (act as root).
 

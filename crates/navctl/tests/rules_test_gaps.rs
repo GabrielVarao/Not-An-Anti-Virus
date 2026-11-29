@@ -53,7 +53,7 @@ fn zip_gap_lines(out: &str) -> usize {
 }
 
 #[test]
-fn single_file_output_lists_gaps_only_when_partial() {
+fn single_file_gaps() {
     let dir = TempDir::new("single");
     let zip = dir.path().join("broken.zip");
     let notes = dir.path().join("notes.txt");
@@ -76,7 +76,7 @@ fn single_file_output_lists_gaps_only_when_partial() {
 }
 
 #[test]
-fn multi_file_output_blocks_each_partial_member() {
+fn multi_file_gaps() {
     let dir = TempDir::new("multi");
     std::fs::write(dir.path().join("a.zip"), BROKEN_ZIP).unwrap();
     std::fs::write(dir.path().join("b.zip"), BROKEN_ZIP).unwrap();
