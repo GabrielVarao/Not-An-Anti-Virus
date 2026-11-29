@@ -221,6 +221,24 @@ fn managed_clean() {
     assert_eq!(fx.zshrc_text(), "alias ll='ls -l'\nexport EDITOR=vi\n");
 }
 
+/// A killed update's leftovers don't keep the PATH line or the data dir (#338).
+#[test]
+fn update_leftovers() {
+    let fx = Fx::new("leftovers");
+    // No process has this pid on macOS or Linux.
+    fs::create_dir_all(fx.bin.join(".navctl-update.2000000000.1/stage")).unwrap();
+    fs::write(fx.data_dir().join(".receipt.nav-update.2000000000"), "{}").unwrap();
+    let o = fx.run();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains("Removed the PATH line from ~/.zshrc"),
+        "{}",
+        out(&o)
+    );
+    assert!(!fx.data_dir().exists());
+    assert_eq!(fs::read_dir(&fx.bin).unwrap().count(), 0);
+}
+
 #[test]
 fn managed_with_service() {
     let fx = Fx::new("svc");
