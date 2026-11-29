@@ -19,8 +19,8 @@ use serde::Serialize;
 
 use crate::exit;
 use crate::lifecycle::{
-    denied, io_text, is_root, load_receipt, san, sha256_file, shell_word, Failure, Receipt,
-    ReceiptState, Ui, Who,
+    denied, io_text, is_root, load_receipt, san, sha256_file, shell_word, sweep_update_leftovers,
+    Failure, Receipt, ReceiptState, Ui, Who, RECEIPT_TMP_PREFIX, SCRATCH_PREFIX,
 };
 
 const REPO: &str = "yatt-ze/Not-An-Anti-Virus";
@@ -251,7 +251,7 @@ impl Scratch {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
-        let p = dir.join(format!(".navctl-update.{}.{nanos}", std::process::id()));
+        let p = dir.join(format!("{SCRATCH_PREFIX}{}.{nanos}", std::process::id()));
         let mut b = fs::DirBuilder::new();
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
         b.create(&p)?;
@@ -645,6 +645,7 @@ fn execute(ui: &Ui, check: bool, json: bool) -> Result<(), Failure> {
     let r = managed.receipt;
     let exe = &ctx.exe;
     let dir = exe.parent().unwrap_or(exe);
+    sweep_update_leftovers(&ctx.who, dir);
     let scratch = Scratch::create(dir).map_err(|e| {
         let next = if denied(&e) {
             format!(
@@ -745,7 +746,7 @@ fn execute(ui: &Ui, check: bool, json: bool) -> Result<(), Failure> {
         path_edit: r.path_edit.as_deref(),
     });
     let receipt_tmp =
-        receipt_path.with_file_name(format!(".receipt.nav-update.{}", std::process::id()));
+        receipt_path.with_file_name(format!("{RECEIPT_TMP_PREFIX}{}", std::process::id()));
     write_new(&receipt_tmp, text.as_bytes()).map_err(|e| {
         let _ = fs::remove_file(&receipt_tmp);
         let shown = ctx.who.show(receipt_path.parent().unwrap_or(&receipt_path));
