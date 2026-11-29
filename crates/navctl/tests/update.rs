@@ -262,7 +262,7 @@ fn update_ok() {
             "Updating navctl {VERSION} -> {NEW}\n\
              \x20 - Downloaded ({mb:.1} MB)\n\
              \x20 - Verified SHA-256 checksum\n\
-             \x20 - Only the checksum was checked (gh 2.50.0 is older than 2.102.0)\n\
+             \x20 - Only the checksum was checked (gh 2.50.0 is older than 2.102.0; install a newer one to also verify the build attestation)\n\
              \x20 - Replaced ~/.local/bin/navctl\n\
              \n\
              Updated navctl {VERSION} -> {NEW}\n"
@@ -330,8 +330,8 @@ fn attestation_fails() {
     fx.gh("2.102.0", 0, 1);
     fx.release();
     fx.refused(&format!(
-        "error: build attestation verification failed for navctl-{NEW}-{ARM}.tar.gz\n\
-         Nothing was changed. Don't use this download; please report it at: {REPORT}\n"
+        "error: could not verify the build attestation for navctl-{NEW}-{ARM}.tar.gz\n\
+         Nothing was changed. Check gh auth status and your network, then try again; if it keeps failing, report it at: {REPORT}\n"
     ));
 }
 
@@ -339,8 +339,18 @@ fn attestation_fails() {
 fn gh_not_usable() {
     // Each reason is one note and the update still goes ahead.
     for (name, version, auth, why) in [
-        ("junk", "weird", 0, "it needs a stable gh 2.102.0+"),
-        ("unauth", "2.102.0", 1, "run gh auth login to enable it"),
+        (
+            "junk",
+            "weird",
+            0,
+            "install a stable gh 2.102.0+ to also verify the build attestation",
+        ),
+        (
+            "unauth",
+            "2.102.0",
+            1,
+            "run gh auth login to also verify the build attestation",
+        ),
     ] {
         let fx = Fx::new(name);
         fx.gh(version, auth, 1);
@@ -384,9 +394,7 @@ fn newer_than_latest() {
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
-        format!(
-            "The installed navctl {VERSION} is newer than the latest release (0.0.1), so it was left as it is.\n"
-        )
+        format!("navctl {VERSION} is newer than the latest release (0.0.1).\n")
     );
     fx.assert_untouched(&before);
 }
@@ -418,7 +426,7 @@ fn check_available() {
     assert_eq!(
         out(&o),
         format!(
-            "navctl {VERSION} -> {NEW} is available\nUpdate with: ~/.local/bin/navctl update\n"
+            "navctl {NEW} is available (you have {VERSION})\nUpdate with: ~/.local/bin/navctl update\n"
         )
     );
     fx.assert_untouched(&before);
@@ -489,7 +497,7 @@ fn check_unmanaged() {
     assert_eq!(
         out(&o),
         format!(
-            "navctl {VERSION} -> {NEW} is available\nReplace it with the latest release: {FORCE_SCRIPT}\n"
+            "navctl {NEW} is available (you have {VERSION})\nReplace it with the latest release: {FORCE_SCRIPT}\n"
         )
     );
 }
@@ -528,9 +536,50 @@ fn other_binary() {
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(
         err(&o),
+        "error: this navctl isn't the one the NAV installer manages (~/.local/bin/navctl)\n\
+             Update that one with: ~/.local/bin/navctl update\n"
+    );
+}
+
+/// Runs a copy of navctl outside `~/.local/bin`, with no receipt.
+fn elsewhere_no_receipt(name: &str, keep_managed_path: bool) -> String {
+    let fx = Fx::new(name);
+    fs::remove_file(fx.receipt()).unwrap();
+    let other = fx.root.join("elsewhere");
+    fs::create_dir_all(&other).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_navctl"), other.join("navctl")).unwrap();
+    if !keep_managed_path {
+        fs::remove_file(fx.navctl()).unwrap();
+    }
+    let o = Command::new(other.join("navctl"))
+        .arg("update")
+        .env_clear()
+        .env("HOME", &fx.home)
+        .env("NAV_TEST_LATEST", NEW)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4));
+    err(&o)
+}
+
+#[test]
+fn elsewhere_plain() {
+    assert_eq!(
+        elsewhere_no_receipt("else-plain", false),
         format!(
-            "error: the install receipt is for ~/.local/bin/navctl, not this navctl, so update can't replace it\n\
+            "error: navctl wasn't installed by the NAV installer, so update can't replace it\n\
              To install the latest release in ~/.local/bin instead, run: {SCRIPT}\n"
+        )
+    );
+}
+
+#[test]
+fn elsewhere_force() {
+    assert_eq!(
+        elsewhere_no_receipt("else-force", true),
+        format!(
+            "error: navctl wasn't installed by the NAV installer, so update can't replace it\n\
+             To install the latest release in ~/.local/bin instead, run: {FORCE_SCRIPT}\n"
         )
     );
 }

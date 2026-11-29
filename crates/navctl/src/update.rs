@@ -126,12 +126,14 @@ impl Ctx {
                 self.script_cmd(None, true),
             );
         }
+        // The script refuses to overwrite an unmanaged navctl in its target.
+        let taken = fs::symlink_metadata(self.who.home.join(".local/bin/navctl")).is_ok();
         (
             format!(
                 "To install the latest release in {} instead, run:",
                 self.who.show(&self.who.home.join(".local/bin"))
             ),
-            self.script_cmd(None, false),
+            self.script_cmd(None, taken),
         )
     }
 }
@@ -324,7 +326,7 @@ fn attest(archive: &Path) -> Result<Attest, Failure> {
         .output();
     let Ok(version) = version else {
         return skip(&format!(
-            "install gh {}.{}.{}+ to enable it",
+            "install gh {}.{}.{}+ to also verify the build attestation",
             MIN_GH.0, MIN_GH.1, MIN_GH.2
         ));
     };
@@ -335,11 +337,14 @@ fn attest(archive: &Path) -> Result<Attest, Failure> {
         _ => None,
     };
     let Some(ghver) = ghver else {
-        return skip("it needs a stable gh 2.102.0+");
+        return skip(&format!(
+            "install a stable gh {}.{}.{}+ to also verify the build attestation",
+            MIN_GH.0, MIN_GH.1, MIN_GH.2
+        ));
     };
     if ghver < MIN_GH {
         return skip(&format!(
-            "gh {}.{}.{} is older than {}.{}.{}",
+            "gh {}.{}.{} is older than {}.{}.{}; install a newer one to also verify the build attestation",
             ghver.0, ghver.1, ghver.2, MIN_GH.0, MIN_GH.1, MIN_GH.2
         ));
     }
@@ -351,7 +356,7 @@ fn attest(archive: &Path) -> Result<Attest, Failure> {
         .status()
         .is_ok_and(|s| s.success());
     if !logged_in {
-        return skip("run gh auth login to enable it");
+        return skip("run gh auth login to also verify the build attestation");
     }
     let ok = Command::new("gh")
         .args(["attestation", "verify"])
@@ -364,10 +369,11 @@ fn attest(archive: &Path) -> Result<Attest, Failure> {
         .is_ok_and(|s| s.success());
     if !ok {
         let name = archive.file_name().unwrap_or_default().to_string_lossy();
-        return Err(bad_download(format!(
-            "build attestation verification failed for {}",
-            san(&name)
-        )));
+        return Err(Failure::new(
+            format!("could not verify the build attestation for {}", san(&name)),
+            "Nothing was changed. Check gh auth status and your network, then try again; if it keeps failing, report it at:",
+        )
+        .cmd(REPORT_URL.into()));
     }
     Ok(Attest::Verified)
 }
@@ -499,13 +505,19 @@ fn require_managed<'a>(ctx: &Ctx, state: &'a ReceiptState) -> Result<Managed<'a>
                 target: &r.target,
             });
         }
-        ReceiptState::Found(r) => (
-            format!(
-                "the install receipt is for {}, not this navctl",
-                ctx.who.show(Path::new(&r.binary_path))
-            ),
-            ctx.unmanaged_hint(),
-        ),
+        ReceiptState::Found(r) => {
+            return Err(Failure::new(
+                format!(
+                    "this navctl isn't the one the NAV installer manages ({})",
+                    ctx.who.show(Path::new(&r.binary_path))
+                ),
+                "Update that one with:",
+            )
+            .cmd(format!(
+                "{} update",
+                ctx.who.shell_arg(Path::new(&r.binary_path))
+            )));
+        }
         ReceiptState::Unreadable(w) => (
             format!(
                 "{} couldn't be read ({})",
@@ -547,13 +559,13 @@ fn run_check(ctx: &Ctx, ui: &Ui, json: bool, cur: Ver, latest: &str, lv: Ver) {
     }
     if available {
         let state = load_receipt(&ctx.who);
+        let here = matches!(&state, ReceiptState::Found(r) if Path::new(&r.binary_path) == ctx.exe);
         let (next, cmd) = match require_managed(ctx, &state) {
-            Ok(_) => ("Update with:".to_string(), ctx.rerun(false)),
-            Err(_) => ctx.unmanaged_hint(),
+            Err(f) if !here => (f.next, f.cmd.unwrap_or_default()),
+            _ => ("Update with:".to_string(), ctx.rerun(false)),
         };
         ui.head(&format!(
-            "navctl {version} {} {latest} is available",
-            arrow(ui)
+            "navctl {latest} is available (you have {version})"
         ));
         ui.out(&format!("{next} {}", ui.cmd(&cmd)));
     } else {
@@ -566,7 +578,7 @@ fn up_to_date(ui: &Ui, version: &str, cur: Ver, latest: &str, lv: Ver) {
         ui.out(&format!("navctl {version} is already up to date."));
     } else {
         ui.out(&format!(
-            "The installed navctl {version} is newer than the latest release ({latest}), so it was left as it is."
+            "navctl {version} is newer than the latest release ({latest})."
         ));
     }
 }
