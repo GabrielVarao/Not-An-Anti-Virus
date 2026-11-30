@@ -12,21 +12,23 @@ It never blocks, deletes or quarantines anything.
 
 ```console
 $ navctl rules test crates/nav-core/fixtures/suspicious/packed_payload.sh
-Threat score:        34
-Evidence confidence: Medium
-Scan completeness:   Partial
+Suspicious  crates/nav-core/fixtures/suspicious/packed_payload.sh
+  Score 34 - completeness Complete
 
-Signals matched:
-  [ +15] high-entropy-content         binary data embedded in a script/text file (entropy: 7.9 bits/byte over 4369 bytes)
-  [ +19] suspicious-strings           matched 3 indicator(s): decoded payload piped to a shell; references osascript (AppleScript/JXA interpreter); curl/download-pipe-to-shell pattern
-
-Recommendation: notify
+   +19  suspicious-strings
+        decoded payload piped to a shell
+        references osascript (AppleScript/JXA interpreter)
+        curl/download-pipe-to-shell pattern
+   +15  high-entropy-content
+        binary data embedded in a script/text file (entropy: 7.9 bits/byte over 4369 bytes)
 ```
 
-Every result has three separate parts:
+The first line is the verdict: **High risk**, **Suspicious**, **Not fully
+checked**, **No action, minor signals** or **No findings**. Under it, every
+result has three separate parts:
 
 - **Threat score**: how suspicious the file looks.
-- **Evidence confidence**: how much evidence that score rests on.
+- **Signals**: each check that fired, with its weight and what it found.
 - **Scan completeness**: whether every check could run. A file NAV couldn't
   fully check is never reported as clean.
 
@@ -53,7 +55,7 @@ macOS's built-in defences turned on.
 
 ## Status
 
-NAV is in **early development** (v0.23.1).
+NAV is in **early development** (v0.24.0).
 
 - [x] `navctl scan`: a verdict for a file, a folder or a `.app` bundle
 - [x] `navctl rules test`: the full signal-by-signal breakdown, as text or JSON

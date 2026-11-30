@@ -3,7 +3,7 @@
 # the exact commit CI tested (workflow_run.head_sha), never the branch tip.
 # Manual dispatch runs on main only and publishes only when asked; a PR that
 # edits this file runs the build as a dry run and smoke-tests the latest
-# published release.
+# published release. The smoke job also updates to it from the release before.
 name: Release
 
 on:
@@ -230,6 +230,7 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - name: install.sh resolves, verifies and installs the latest release
+        id: install
         env:
           # Without a token install.sh skips the attestation check.
           GH_TOKEN: ${{ github.token }}
@@ -242,6 +243,7 @@ jobs:
             VERSION=$(gh release view --json tagName -q .tagName)
             VERSION=${VERSION#v}
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           dir="$RUNNER_TEMP/nav bin"
           log="$RUNNER_TEMP/install.log"
           NAV_INSTALL_DIR="$dir" sh install.sh 2>&1 | tee "$log"
@@ -250,3 +252,31 @@ jobs:
           got=$("$dir/navctl" --version)
           [ "$got" = "navctl $VERSION" ] || { echo "::error::installed '$got', expected 'navctl $VERSION'"; exit 1; }
           [ -f "$HOME/.local/share/nav/install-receipt.json" ] || { echo "::error::no install receipt written"; exit 1; }
+      - name: navctl update from the previous release
+        # The previous release's update code against this release's assets,
+        # in its own HOME so the receipt above is untouched.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.install.outputs.version }}
+        run: |
+          set -euo pipefail
+          versions=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName -q '.[].tagName' |
+            sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n)
+          grep -Fqx "$VERSION" <<<"$versions" ||
+            { echo "::error::$VERSION is not among the published releases"; exit 1; }
+          prev=$(awk -v v="$VERSION" '$0 == v { print p } { p = $0 }' <<<"$versions")
+          if [ -z "$prev" ]; then
+            echo "::notice::no release before $VERSION, so nothing to update from"
+            exit 0
+          fi
+          export HOME="$RUNNER_TEMP/update home"
+          mkdir "$HOME"
+          NAV_VERSION="$prev" NAV_MODIFY_PATH=0 sh install.sh
+          bin="$HOME/.local/bin/navctl"
+          log="$RUNNER_TEMP/update.log"
+          "$bin" update 2>&1 | tee "$log"
+          grep -q 'Verified build attestation' "$log" ||
+            { echo "::error::navctl update did not verify the build attestation"; exit 1; }
+          got=$("$bin" --version)
+          [ "$got" = "navctl $VERSION" ] || { echo "::error::updated to '$got', expected 'navctl $VERSION'"; exit 1; }

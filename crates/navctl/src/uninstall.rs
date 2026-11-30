@@ -19,8 +19,9 @@ use nav_service::{
 use crate::exit;
 use crate::lifecycle::{
     brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, shell_word,
-    sweep_update_leftovers, Failure, Receipt, ReceiptState, Ui, Who,
+    sweep_update_leftovers, Failure, Receipt, ReceiptState, Who,
 };
+use crate::ui::Ui;
 
 /// Contract with `install.sh` (§13): matched exactly.
 const PATH_MARKER: &str = "# Added by the NAV installer; navctl uninstall removes it";

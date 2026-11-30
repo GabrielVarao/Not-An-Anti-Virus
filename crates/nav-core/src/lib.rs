@@ -57,16 +57,17 @@ pub use model::{
 };
 pub use plist::PlistValue;
 pub use presentation::{
-    exit_code, for_result, for_target, not_walked_notes, scan_result_json, terminal_safe,
-    with_schema_version, CLEAN, HIGH_RISK, INDETERMINATE, OPERATIONAL_ERROR,
-    SCAN_JSON_SCHEMA_VERSION, SUSPICIOUS,
+    exit_code, for_result, for_target, gap_notes, not_walked_notes, reason_clauses,
+    scan_result_json, short_reason, terminal_safe, with_schema_version, Reason, CLEAN, HIGH_RISK,
+    INDETERMINATE, OPERATIONAL_ERROR, SCAN_JSON_SCHEMA_VERSION, SUSPICIOUS,
 };
 pub use rules::{
-    default_ruleset, disk_image_format_of_file, embedded_content_ruleset, Rule, RuleOutcome,
-    UNINSPECTED_CONTAINER_ID,
+    default_ruleset, disk_image_format_of_file, embedded_content_ruleset,
+    is_mountable_image_signal, Rule, RuleOutcome, UNINSPECTED_CONTAINER_ID,
 };
 pub use scan::{
     scan_context, scan_embedded_bytes, scan_file, scan_file_with_rules, ENGINE_VERSION,
+    HIGH_SCORE_THRESHOLD, MEDIUM_SCORE_THRESHOLD,
 };
 pub use target::{
     scan_target, scan_target_with_budget, BudgetLimit, BudgetLimits, BudgetOutcome, NotWalked,

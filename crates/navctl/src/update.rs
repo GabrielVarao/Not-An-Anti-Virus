@@ -20,8 +20,9 @@ use serde::Serialize;
 use crate::exit;
 use crate::lifecycle::{
     denied, io_text, is_root, load_receipt, san, sha256_file, shell_word, sweep_update_leftovers,
-    Failure, Receipt, ReceiptState, Ui, Who, RECEIPT_TMP_PREFIX, SCRATCH_PREFIX,
+    Failure, Receipt, ReceiptState, Who, RECEIPT_TMP_PREFIX, SCRATCH_PREFIX,
 };
+use crate::ui::Ui;
 
 const REPO: &str = "yatt-ze/Not-An-Anti-Virus";
 /// Exact `--cert-identity` for `gh attestation verify` (§13).
