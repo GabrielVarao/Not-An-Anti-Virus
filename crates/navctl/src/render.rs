@@ -8,8 +8,8 @@ use std::path::Path;
 
 use nav_core::BudgetOutcome;
 use nav_core::{
-    gap_notes, is_disk_image_signal, short_reason, terminal_safe, MatchedSignal, Recommendation,
-    ScanCompleteness, ScanResult, TargetKind, TargetScan, HIGH_SCORE_THRESHOLD,
+    gap_notes, is_mountable_image_signal, short_reason, terminal_safe, MatchedSignal,
+    Recommendation, ScanCompleteness, ScanResult, TargetKind, TargetScan, HIGH_SCORE_THRESHOLD,
     MEDIUM_SCORE_THRESHOLD, UNINSPECTED_CONTAINER_ID,
 };
 
@@ -328,7 +328,7 @@ impl View<'_> {
             .filter(|s| s.id == UNINSPECTED_CONTAINER_ID)
         {
             let reason = short_reason(s);
-            let next = if offer_scan && is_disk_image_signal(s) {
+            let next = if offer_scan && is_mountable_image_signal(s) {
                 Some(Next {
                     text: "To check it, run: ".into(),
                     cmd: Some(command("scan", &r.path)),
@@ -1527,6 +1527,30 @@ The score is the worst file's, never a sum. Suspicious from 15; high risk from 4
             out.contains("To check it, run: navctl scan $'/d/a\\x0ab\\xe2\\x80\\xaec.dmg'"),
             "{out}"
         );
+    }
+
+    /// `scan` can't open an encrypted image, so it is never offered.
+    #[test]
+    fn encrypted_image_row() {
+        let enc = sig(
+            UNINSPECTED_CONTAINER_ID,
+            0,
+            "disk image (encrypted) not inspected — unlock and mount it yourself, then scan the volume",
+        );
+        let scan = target(
+            "/d",
+            TargetKind::Directory,
+            vec![res("/d/x.dmg", 0, vec![enc])],
+        );
+        let out = scan_folder(&plain(&scan), false);
+        assert!(
+            out.contains(
+                "  x.dmg  disk image (encrypted) not inspected\n         \
+                 Unlock and mount it yourself, then scan the volume."
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("navctl scan"), "{out}");
     }
 
     /// A partly checked file with evidence shows its score in the column.

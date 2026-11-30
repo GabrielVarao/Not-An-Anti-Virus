@@ -24,7 +24,7 @@ pub use codesign::{
     UnanchoredIdentityRule, UnnotarizedSignedRule, UnsignedBinaryRule,
 };
 pub use container::{
-    disk_image_format_of_file, is_disk_image_signal, UninspectedContainerRule,
+    disk_image_format_of_file, is_mountable_image_signal, UninspectedContainerRule,
     UNINSPECTED_CONTAINER_ID,
 };
 pub use credential_phish::CredentialPhishRule;

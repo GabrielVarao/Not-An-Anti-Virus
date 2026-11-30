@@ -13,18 +13,28 @@ use crate::{xar, zip};
 pub const UNINSPECTED_CONTAINER_ID: &str = "uninspected-container";
 
 /// Start of a disk-image `uninspected-container` description; shared by the
-/// rule and [`is_disk_image_signal`].
+/// rule and [`is_mountable_image_signal`].
 const DISK_IMAGE_PREFIX: &str = "disk image (";
+
+/// Format name of an encrypted disk image.
+const ENCRYPTED: &str = "encrypted";
 
 /// The description of an unmounted disk image of `format`.
 fn disk_image_description(format: &str) -> String {
-    format!("{DISK_IMAGE_PREFIX}{format}) not inspected — mount it read-only and scan the volume")
+    let next = if format == ENCRYPTED {
+        "unlock and mount it yourself, then scan the volume"
+    } else {
+        "mount it read-only and scan the volume"
+    };
+    format!("{DISK_IMAGE_PREFIX}{format}) not inspected — {next}")
 }
 
-/// True for the `uninspected-container` signal of a disk image that was not
-/// mounted, as opposed to a zip or an image nested inside another container.
-pub fn is_disk_image_signal(signal: &MatchedSignal) -> bool {
-    signal.id == UNINSPECTED_CONTAINER_ID && signal.description.starts_with(DISK_IMAGE_PREFIX)
+/// True for the `uninspected-container` signal of an unmounted disk image
+/// that `navctl scan` can mount: not a zip, a nested image or an encrypted one.
+pub fn is_mountable_image_signal(signal: &MatchedSignal) -> bool {
+    signal.id == UNINSPECTED_CONTAINER_ID
+        && signal.description.starts_with(DISK_IMAGE_PREFIX)
+        && !signal.description[DISK_IMAGE_PREFIX.len()..].starts_with(ENCRYPTED)
 }
 
 /// Where a disk-image magic sits.
@@ -42,7 +52,7 @@ enum Anchor {
 /// the v2 `encrcdsa` header.
 const IMAGE_FORMATS: &[(&str, Anchor, &[u8])] = &[
     ("UDIF", Anchor::End(512), b"koly"),
-    ("encrypted", Anchor::Start(0), b"encrcdsa"),
+    (ENCRYPTED, Anchor::Start(0), b"encrcdsa"),
     ("sparse", Anchor::Start(0), b"sprs"),
     ("raw GPT", Anchor::Start(512), b"EFI PART"),
     ("raw APFS", Anchor::Start(32), b"NXSB"),
@@ -237,7 +247,13 @@ mod tests {
                 .signals
                 .first()
                 .unwrap_or_else(|| panic!("{name}: no signal"));
-            assert!(is_disk_image_signal(sig), "{name}: {}", sig.description);
+            let mountable = name != ENCRYPTED;
+            assert_eq!(
+                is_mountable_image_signal(sig),
+                mountable,
+                "{name}: {}",
+                sig.description
+            );
         }
         let mut zip = MatchedSignal {
             id: UNINSPECTED_CONTAINER_ID.into(),
@@ -245,9 +261,9 @@ mod tests {
             description: "ZIP-format file not fully inspected (a: b)".into(),
             category: SignalCategory::Informational,
         };
-        assert!(!is_disk_image_signal(&zip));
+        assert!(!is_mountable_image_signal(&zip));
         zip.description = disk_image_description("UDIF");
-        assert!(is_disk_image_signal(&zip));
+        assert!(is_mountable_image_signal(&zip));
     }
 
     fn embedded(buf: Vec<u8>) -> ScanContext {
