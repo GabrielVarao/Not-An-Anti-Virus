@@ -569,6 +569,18 @@ pub fn scan_folder(view: &View, verbose: bool) -> String {
         }
     }
     blocks.push(tail);
+    // A row shows one reason; point to the rest.
+    let scored = by_tier
+        .iter()
+        .filter(|(t, _)| rows_shown(*t))
+        .any(|(_, rs)| rs.iter().any(|r| r.score > 0));
+    if scored {
+        let next = Next {
+            text: "Every reason behind a score: ".into(),
+            cmd: Some("navctl rules test <file>".into()),
+        };
+        blocks.push(vec![next.render(style)]);
+    }
     blocks.push(target_notes(view, true));
     join_blocks(blocks)
 }
@@ -1086,6 +1098,8 @@ Not fully checked - 2 files
 1 file with minor signals, below the alert level (--verbose lists them)
 2 files with no findings
 
+Every reason behind a score: navctl rules test <file>
+
 4 subfolders not scanned. Add --recursive to include them.";
         assert_eq!(out, want);
     }
@@ -1114,6 +1128,8 @@ No findings - 2 files
   also.txt
   clean.txt
 
+Every reason behind a score: navctl rules test <file>
+
 4 subfolders not scanned. Add --recursive to include them.";
         assert_eq!(out, want);
     }
@@ -1140,7 +1156,9 @@ Suspicious - 3 files
   {long_name}
 {pad}download piped to a shell  25
   a.sh{gap}  download piped to a shell  20
-  b.sh{gap}  download piped to a shell  20",
+  b.sh{gap}  download piped to a shell  20
+
+Every reason behind a score: navctl rules test <file>",
             pad = " ".repeat(44),
             gap = " ".repeat(36),
         );
@@ -1169,7 +1187,9 @@ Scanned 3 files in /d
   Installer.dmg  disk image (UDIF) not inspected
                  \x1b[2mTo check it, run: \x1b[0m\x1b[36mnavctl scan /d/Installer.dmg\x1b[0m
 
-\x1b[32m✓ 1 file with no findings\x1b[0m";
+\x1b[32m✓ 1 file with no findings\x1b[0m
+
+\x1b[2mEvery reason behind a score: \x1b[0m\x1b[36mnavctl rules test <file>\x1b[0m";
         assert_eq!(out, want);
     }
 
@@ -1385,8 +1405,9 @@ Not fully checked  /i/Foo.dmg
         );
         let out = scan_folder(&styled(&scan), false);
         assert!(out.contains("a\u{FFFD}[2K\u{FFFD}b.sh"), "{out:?}");
-        // Only our own colour codes: one open and one reset for the heading.
-        assert_eq!(out.matches('\x1b').count(), 2, "{out:?}");
+        // Only our own colour codes: an open and a reset each for the
+        // heading and the footer's text and command.
+        assert_eq!(out.matches('\x1b').count(), 6, "{out:?}");
         assert!(!out.contains('\r'));
     }
 
@@ -1575,7 +1596,9 @@ Not fully checked - 2 files
          ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)
          Extract it and scan the files.
   y.zip  ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)
-         Extract it and scan the files.";
+         Extract it and scan the files.
+
+Every reason behind a score: navctl rules test <file>";
         assert_eq!(out, want);
     }
 
@@ -1604,7 +1627,9 @@ Scanned 2 files in /d
 Not fully checked - 2 files
   x.pkg  download piped to a shell  8  (didn't finish)
   z.bin  binary is not code-signed  4
-         check couldn't run: high-entropy-content";
+         check couldn't run: high-entropy-content
+
+Every reason behind a score: navctl rules test <file>";
         assert_eq!(out, want);
     }
 
