@@ -580,11 +580,8 @@ fn folder_rows(view: &View, tier: Tier, rs: &[&ScanResult], w: usize) -> Vec<Str
     let reasons: Vec<String> = rs
         .iter()
         .map(|r| match tier {
-            Tier::NotChecked => view
-                .item_lines(r, 0, "")
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| style.clip(&view.top_reason(r), REASON_CAP)),
+            // An unscored not-checked row shows only what wasn't checked.
+            Tier::NotChecked if r.score <= 0 => String::new(),
             _ => style.clip(&view.top_reason(r), REASON_CAP),
         })
         .collect();
@@ -609,28 +606,23 @@ fn folder_rows(view: &View, tier: Tier, rs: &[&ScanResult], w: usize) -> Vec<Str
             (spaces(w + 4), spaces(w + 4))
         };
         if tier == Tier::NotChecked {
-            let lines = view.item_lines(r, 0, "");
-            for (i, l) in lines.iter().enumerate() {
-                let line = if i == 0 && r.score > 0 {
-                    format!("{}  {:>sw$}", pad(l, rw), r.score)
-                } else {
-                    l.clone()
-                };
-                out.push(format!("{}{line}", if i == 0 { &first } else { &rest }));
+            // A score leads with the finding behind it; what wasn't checked
+            // follows.
+            let mut lines = Vec::new();
+            if let Some(s) = view.weighted(r).first().filter(|_| r.score > 0) {
+                lines.push(format!(
+                    "{}  {:>sw$}{}",
+                    pad(reason, rw),
+                    r.score,
+                    view.unfinished_tag(r, &s.id)
+                ));
             }
+            lines.extend(view.item_lines(r, 0, ""));
             if lines.is_empty() {
-                // The only gap belongs to a rule that scored: say so on its
-                // finding, as the other views do.
-                let line = match view.weighted(r).first() {
-                    Some(s) => format!(
-                        "{}  {:>sw$}{}",
-                        pad(reason, rw),
-                        r.score,
-                        view.unfinished_tag(r, &s.id)
-                    ),
-                    None => "not fully checked".to_string(),
-                };
-                out.push(format!("{first}{line}"));
+                lines.push("not fully checked".to_string());
+            }
+            for (i, l) in lines.iter().enumerate() {
+                out.push(format!("{}{l}", if i == 0 { &first } else { &rest }));
             }
         } else {
             let tag = if r.completeness != ScanCompleteness::Complete {
@@ -1553,13 +1545,20 @@ The score is the worst file's, never a sum. Suspicious from 15; high risk from 4
         assert!(!out.contains("navctl scan"), "{out}");
     }
 
-    /// A partly checked file with evidence shows its score in the column.
+    /// A partly checked file with evidence leads with the finding and score.
     #[test]
     fn unchecked_row_score() {
         let mut r = res(
             "/d/x.zip",
             6,
-            vec![sig("unsigned-installer-package", 6, "x"), zip_sig()],
+            vec![
+                sig(
+                    "unsigned-installer-package",
+                    6,
+                    "installer package carries no signature",
+                ),
+                zip_sig(),
+            ],
         );
         r.recommendation = Recommendation::NoAction;
         let scan = target(
@@ -1572,7 +1571,8 @@ The score is the worst file's, never a sum. Suspicious from 15; high risk from 4
 Scanned 2 files in /d
 
 Not fully checked - 2 files
-  x.zip  ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)  6
+  x.zip  installer package carries no signature  6
+         ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)
          Extract it and scan the files.
   y.zip  ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)
          Extract it and scan the files.";
@@ -1587,7 +1587,11 @@ Not fully checked - 2 files
         r.coverage_gaps = vec![CoverageGap::RuleIncomplete {
             rule: "suspicious-strings".into(),
         }];
-        let mut z = res("/d/z.bin", 4, vec![sig("unsigned-binary", 4, "x")]);
+        let mut z = res(
+            "/d/z.bin",
+            4,
+            vec![sig("unsigned-binary", 4, "binary is not code-signed")],
+        );
         z.completeness = ScanCompleteness::Partial;
         z.coverage_gaps = vec![CoverageGap::RuleNotApplicable {
             rule: "high-entropy-content".into(),
@@ -1598,8 +1602,9 @@ Not fully checked - 2 files
 Scanned 2 files in /d
 
 Not fully checked - 2 files
-  x.pkg  download piped to a shell                 8  (didn't finish)
-  z.bin  check couldn't run: high-entropy-content  4";
+  x.pkg  download piped to a shell  8  (didn't finish)
+  z.bin  binary is not code-signed  4
+         check couldn't run: high-entropy-content";
         assert_eq!(out, want);
     }
 
