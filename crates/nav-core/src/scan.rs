@@ -17,9 +17,9 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Score at/above which a verdict is tentatively "high" — the §5.1 invariant
 /// below can still cap it to "medium".
-const HIGH_SCORE_THRESHOLD: i32 = 45;
+pub const HIGH_SCORE_THRESHOLD: i32 = 45;
 /// Score at/above which a verdict is "medium."
-pub(crate) const MEDIUM_SCORE_THRESHOLD: i32 = 15;
+pub const MEDIUM_SCORE_THRESHOLD: i32 = 15;
 
 pub fn scan_file(path: &Path) -> ScanResult {
     scan_file_with_rules(path, &default_ruleset())

@@ -132,6 +132,8 @@ impl Rule for LaunchdPersistenceRule {
         }
 
         let weight = findings.iter().map(|(w, _)| w).sum::<i32>().min(MAX_WEIGHT);
+        // Strongest first: a one-line reason shows only the first finding.
+        findings.sort_by_key(|(w, _)| std::cmp::Reverse(*w));
         let description = format!(
             "launchd job '{}': {}",
             job.label.unwrap_or("(no Label)"),
@@ -546,6 +548,14 @@ mod tests {
         .expect("should fire");
         assert_eq!(sig.category, SignalCategory::StaticSuspicion);
         assert!(sig.weight >= 15 && sig.weight <= MAX_WEIGHT);
+        // Strongest finding first (12 before 8).
+        assert!(
+            sig.description.starts_with(
+                "launchd job 'com.apple.softwareupdate': executes a program from an unusual location"
+            ),
+            "{}",
+            sig.description
+        );
     }
 
     #[test]

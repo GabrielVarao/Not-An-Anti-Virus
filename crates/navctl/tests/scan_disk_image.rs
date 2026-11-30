@@ -224,24 +224,24 @@ fn a_clean_image_is_complete_in_both_formats() {
         assert_eq!(out.status.code(), Some(0), "{format}: {}", stderr(&out));
         let lines: Vec<_> = stdout(&out).lines().map(str::to_owned).collect();
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].starts_with(image.to_str().unwrap()), "{lines:?}");
-        assert!(lines[0].contains("completeness=Complete"), "{lines:?}");
-        assert!(lines[0].ends_with("(disk image: 1 files)"), "{lines:?}");
+        assert!(lines[0].starts_with("No findings  "), "{lines:?}");
+        assert!(lines[0].contains(image.to_str().unwrap()), "{lines:?}");
+        assert!(lines[0].ends_with("(disk image, 1 file)"), "{lines:?}");
         assert!(!stderr(&out).contains("not inspected"), "{}", stderr(&out));
         assert_no_scratch_path(&out);
 
         let verbose = sb.navctl(&["scan", "--verbose"], &image);
         let member = format!("{}!readme.txt", image.display());
-        assert!(
-            stdout(&verbose).starts_with(&member),
-            "{}",
-            stdout(&verbose)
+        let short = format!(
+            "{}!readme.txt",
+            image.file_name().unwrap().to_string_lossy()
         );
+        assert!(stdout(&verbose).contains(&short), "{}", stdout(&verbose));
 
         let rules = sb.navctl(&["rules", "test"], &image);
         assert_eq!(rules.status.code(), Some(0), "{}", stdout(&rules));
         assert!(
-            stdout(&rules).contains("Disk image: "),
+            stdout(&rules).contains("Disk image, 1 file"),
             "{}",
             stdout(&rules)
         );
@@ -269,9 +269,9 @@ fn a_dropper_inside_an_image_is_found() {
 
     let out = sb.navctl(&["scan"], &image);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let line = stdout(&out);
-    assert!(line.contains("-> notify"), "{line}");
-    assert!(line.contains("worst: dropper.dmg!install.sh)"), "{line}");
+    let text = stdout(&out);
+    assert!(text.starts_with("Suspicious  "), "{text}");
+    assert!(text.contains("dropper.dmg!install.sh"), "{text}");
     assert_no_scratch_path(&out);
 
     let json = sb.navctl(&["scan", "--json"], &image);
@@ -294,7 +294,7 @@ fn a_dropper_inside_an_image_is_found() {
     let rules = sb.navctl(&["rules", "test"], &image);
     assert_eq!(rules.status.code(), Some(1));
     assert!(
-        stdout(&rules).contains("Worst finding — dropper.dmg!install.sh"),
+        stdout(&rules).contains("dropper.dmg!install.sh  Suspicious, score"),
         "{}",
         stdout(&rules)
     );
@@ -314,7 +314,10 @@ fn no_mount_keeps_the_image_unread() {
         assert_eq!(out.status.code(), Some(3), "{cmd:?}");
         let text = stdout(&out) + &stderr(&out);
         assert!(text.contains("not inspected"), "{cmd:?}: {text}");
-        assert!(!text.contains("disk image not mounted"), "{cmd:?}: {text}");
+        assert!(
+            text.contains("disk image not mounted: --no-mount"),
+            "{cmd:?}: {text}"
+        );
     }
     assert!(!sb.scratch().exists(), "--no-mount must not create scratch");
 }
@@ -333,19 +336,23 @@ fn a_corrupted_image_is_partial_with_a_reason() {
     let out = sb.navctl(&["scan"], &image);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("disk image not mounted"),
+        stdout(&out).contains("disk image not mounted"),
         "{}",
-        stderr(&out)
+        stdout(&out)
     );
-    assert!(stderr(&out).contains("not inspected"), "{}", stderr(&out));
-    assert!(stdout(&out).contains("completeness=Partial"));
+    assert!(stdout(&out).contains("not inspected"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).starts_with("Not fully checked"),
+        "{}",
+        stdout(&out)
+    );
 
     assert_no_scratch_path(&out);
 
     let rules = sb.navctl(&["rules", "test"], &image);
     assert_eq!(rules.status.code(), Some(3));
     assert!(
-        stdout(&rules).contains("  - not mounted: "),
+        stdout(&rules).contains("Not inspected: disk image not mounted: "),
         "{}",
         stdout(&rules)
     );
@@ -378,11 +385,14 @@ fn an_encrypted_image_is_never_attached() {
     let out = sb.navctl(&["scan"], &image);
     assert!(start.elapsed() < Duration::from_secs(20));
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
-    let err = stderr(&out);
-    assert!(err.contains("not mounted: image is encrypted"), "{err}");
+    let text = stdout(&out);
     assert!(
-        err.contains("disk image (encrypted) not inspected"),
-        "{err}"
+        text.contains("disk image not mounted: image is encrypted"),
+        "{text}"
+    );
+    assert!(
+        text.contains("disk image (encrypted) not inspected"),
+        "{text}"
     );
     sb.assert_clean();
 }
@@ -417,11 +427,11 @@ fn the_scan_budget_applies_to_the_image() {
     let out = sb.navctl(&["scan", "--max-files", "1"], &image);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
     assert!(
-        stdout(&out).contains("completeness=Partial"),
+        stdout(&out).starts_with("Not fully checked"),
         "{}",
         stdout(&out)
     );
-    assert!(stderr(&out).contains("max-files"), "{}", stderr(&out));
+    assert!(stdout(&out).contains("max-files"), "{}", stdout(&out));
     assert_no_scratch_path(&out);
     sb.assert_clean();
 }
@@ -459,15 +469,11 @@ fn an_unreadable_directory_is_a_gap() {
 
     let out = sb.navctl(&["scan"], &image);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.starts_with("Not fully checked"), "{text}");
     assert!(
-        stdout(&out).contains("not fully checked"),
-        "{}",
-        stdout(&out)
-    );
-    let err = stderr(&out);
-    assert!(
-        err.contains("could not be read") && err.contains("locked.dmg!locked"),
-        "{err}"
+        text.contains("couldn't be read") && text.contains("locked.dmg!locked"),
+        "{text}"
     );
     assert_no_scratch_path(&out);
     sb.assert_clean();
@@ -503,9 +509,9 @@ fn an_image_over_the_size_caps_is_not_mounted() {
         let out = sb.navctl(&["scan"], &image);
         assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
         assert!(
-            stderr(&out).contains("extraction limit exceeded"),
+            stdout(&out).contains("extraction limit exceeded"),
             "{}",
-            stderr(&out)
+            stdout(&out)
         );
     }
     sb.assert_clean();
@@ -654,7 +660,7 @@ fn an_image_attached_elsewhere_stays_attached() {
     let out = sb.navctl(&["scan"], &image);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(
-        stdout(&out).ends_with("(disk image: 1 files)\n"),
+        stdout(&out).ends_with("(disk image, 1 file)\n"),
         "{}",
         stdout(&out)
     );
@@ -701,11 +707,11 @@ fn an_image_on_another_volume_is_not_copied() {
     let out = sb.navctl(&["scan"], &vol.join("inner.dmg"));
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("different volume from the scratch directory and is not copied"),
+        stdout(&out).contains("different volume from the scratch directory and is not copied"),
         "{}",
-        stderr(&out)
+        stdout(&out)
     );
-    assert!(stdout(&out).contains("completeness=Partial"));
+    assert!(stdout(&out).starts_with("Not fully checked"));
     assert_eq!(mounts_under(&sb.scratch()), Vec::new());
     sb.detach_all();
     sb.assert_clean();

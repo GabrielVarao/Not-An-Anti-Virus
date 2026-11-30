@@ -12,6 +12,31 @@ use crate::{xar, zip};
 /// Id of the signal [`UninspectedContainerRule`] emits.
 pub const UNINSPECTED_CONTAINER_ID: &str = "uninspected-container";
 
+/// Start of a disk-image `uninspected-container` description; shared by the
+/// rule and [`is_mountable_image_signal`].
+const DISK_IMAGE_PREFIX: &str = "disk image (";
+
+/// Format name of an encrypted disk image.
+const ENCRYPTED: &str = "encrypted";
+
+/// The description of an unmounted disk image of `format`.
+fn disk_image_description(format: &str) -> String {
+    let next = if format == ENCRYPTED {
+        "unlock and mount it yourself, then scan the volume"
+    } else {
+        "mount it read-only and scan the volume"
+    };
+    format!("{DISK_IMAGE_PREFIX}{format}) not inspected — {next}")
+}
+
+/// True for the `uninspected-container` signal of an unmounted disk image
+/// that `navctl scan` can mount: not a zip, a nested image or an encrypted one.
+pub fn is_mountable_image_signal(signal: &MatchedSignal) -> bool {
+    signal.id == UNINSPECTED_CONTAINER_ID
+        && signal.description.starts_with(DISK_IMAGE_PREFIX)
+        && !signal.description[DISK_IMAGE_PREFIX.len()..].starts_with(ENCRYPTED)
+}
+
 /// Where a disk-image magic sits.
 #[derive(Clone, Copy)]
 enum Anchor {
@@ -27,7 +52,7 @@ enum Anchor {
 /// the v2 `encrcdsa` header.
 const IMAGE_FORMATS: &[(&str, Anchor, &[u8])] = &[
     ("UDIF", Anchor::End(512), b"koly"),
-    ("encrypted", Anchor::Start(0), b"encrcdsa"),
+    (ENCRYPTED, Anchor::Start(0), b"encrcdsa"),
     ("sparse", Anchor::Start(0), b"sprs"),
     ("raw GPT", Anchor::Start(512), b"EFI PART"),
     ("raw APFS", Anchor::Start(32), b"NXSB"),
@@ -103,7 +128,7 @@ pub fn disk_image_format_of_file(file: &std::fs::File) -> io::Result<Option<&'st
 pub(super) fn unread_container_reasons(ctx: &ScanContext) -> Vec<String> {
     let mut reasons = Vec::new();
     if let Some(Some(format)) = disk_image_format(ctx) {
-        reasons.push(format!("disk image ({format}) not inspected"));
+        reasons.push(format!("{DISK_IMAGE_PREFIX}{format}) not inspected"));
     }
     if ctx.content.as_deref().is_some_and(xar::has_xar_magic) {
         reasons.push("installer package not inspected".to_string());
@@ -175,12 +200,7 @@ impl Rule for UninspectedContainerRule {
         }
         match disk_image_format(ctx) {
             None => Err(RuleOutcome::NotApplicable),
-            Some(Some(format)) => Ok(Some(self.signal(
-                ctx,
-                format!(
-                    "disk image ({format}) not inspected — mount it read-only and scan the volume"
-                ),
-            ))),
+            Some(Some(format)) => Ok(Some(self.signal(ctx, disk_image_description(format)))),
             Some(None) => match is_zip(ctx) {
                 None => Err(RuleOutcome::NotApplicable),
                 Some(false) => Ok(None),
@@ -210,6 +230,41 @@ mod tests {
     use crate::model::{Recommendation, ScanCompleteness};
     use crate::scan::scan_context;
     use crate::test_support::{sparse_temp_file, write_at};
+
+    /// Every format the rule detects gives a recognised signal; a zip's is not.
+    #[test]
+    fn image_signal_matches() {
+        for &(name, anchor, magic) in IMAGE_FORMATS {
+            let len = 0x9000usize;
+            let mut buf = vec![0u8; len];
+            let at = match anchor {
+                Anchor::Start(o) => o as usize,
+                Anchor::End(back) => len - back as usize,
+            };
+            buf[at..at + magic.len()].copy_from_slice(magic);
+            let r = scan_context(&embedded(buf), &[Box::new(UninspectedContainerRule)]);
+            let sig = r
+                .signals
+                .first()
+                .unwrap_or_else(|| panic!("{name}: no signal"));
+            let mountable = name != ENCRYPTED;
+            assert_eq!(
+                is_mountable_image_signal(sig),
+                mountable,
+                "{name}: {}",
+                sig.description
+            );
+        }
+        let mut zip = MatchedSignal {
+            id: UNINSPECTED_CONTAINER_ID.into(),
+            weight: 0,
+            description: "ZIP-format file not fully inspected (a: b)".into(),
+            category: SignalCategory::Informational,
+        };
+        assert!(!is_mountable_image_signal(&zip));
+        zip.description = disk_image_description("UDIF");
+        assert!(is_mountable_image_signal(&zip));
+    }
 
     fn embedded(buf: Vec<u8>) -> ScanContext {
         ScanContext::from_embedded_bytes("x.dmg", buf, false)

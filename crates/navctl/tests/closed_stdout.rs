@@ -40,6 +40,9 @@ fn closed_stdout(json: bool) {
         cmd.arg("scan");
         if json {
             cmd.arg("--json");
+        } else {
+            // Folder output only lists clean names with --verbose.
+            cmd.arg("--verbose");
         }
         cmd.arg(&dir.0);
         cmd

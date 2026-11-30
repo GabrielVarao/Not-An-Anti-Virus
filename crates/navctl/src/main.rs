@@ -9,7 +9,9 @@ mod diskimage;
 mod exit;
 mod lifecycle;
 mod output;
+mod render;
 mod service;
+mod ui;
 mod uninstall;
 mod update;
 
@@ -68,12 +70,16 @@ enum Command {
     },
     /// Scan a file, directory, `.app` bundle or disk image and print a verdict.
     Scan {
+        /// File, folder, `.app` bundle or disk image to scan.
         path: PathBuf,
+        /// Also scan subfolders of a folder. A `.app` bundle is always scanned whole.
         #[arg(long)]
         recursive: bool,
+        /// Print JSON (one object per file, then a target summary) instead of the readable layout.
         #[arg(long)]
         json: bool,
-        /// List every file of a `.app` bundle before its verdict line.
+        /// Also list files with minor signals and with no findings (folders), or every member
+        /// (bundles and disk images).
         #[arg(long)]
         verbose: bool,
         /// Scan a disk image as a file instead of mounting it (§6.2).
@@ -143,9 +149,12 @@ enum RulesCommand {
     /// Full signal breakdown for a file, directory, `.app` bundle or disk image —
     /// dry-run, no action taken.
     Test {
+        /// File, folder, `.app` bundle or disk image to test.
         path: PathBuf,
+        /// Also test subfolders of a folder. A `.app` bundle is always tested whole.
         #[arg(long)]
         recursive: bool,
+        /// Print JSON (one document for a folder, bundle or image) instead of the readable layout.
         #[arg(long)]
         json: bool,
         /// Scan a disk image as a file instead of mounting it (§6.2).
